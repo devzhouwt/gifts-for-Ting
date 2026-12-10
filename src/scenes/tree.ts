@@ -24,8 +24,8 @@ const smooth = (a: number, b: number, x: number) => {
 const T_BEAD0 = 0.35;
 const T_BEAD1 = 2.9;
 const T_STAR = 2.95;
-const T_BURST = 3.65;
-const T_END = 5.1;
+const T_BURST = 3.85;
+const T_END = 5.3;
 
 /** 高度比例 u(0 尖 → 1 底) 处的树表半径，含分层裙摆 */
 function surfaceRadius(u: number): number {
@@ -75,26 +75,35 @@ const SPARK_V = /* glsl */ `
     float tw = 0.5 + 0.5 * sin(uTime * (1.4 + aTwinkle * 2.2) + ph);
     float puls = 1.0 + aTwinkle * 0.55 * (tw - 0.5);
 
-    gl_PointSize = min(aSize * puls * uProj / max(dist, 0.2), 110.0);
-    gl_Position = projectionMatrix * mv;
-
-    // uDark=1：点灯阶段这棵树是暗的，只有灯珠已经扫过的高度（trail）和
-    // 当前灯珠附近（spot）被照亮。uDark=2：按 uReveal 整体淡入（星空等远景）。
-    // uDark=0：自带开关（星冠用它自己的 uGain）。
+    // uDark=1：点灯阶段这棵树是暗的。亮度来自两部分：灯珠扫过留下的余温
+    // （越往身后越暗，并带细碎起伏）和当前灯珠的近场暖光（距离越近越亮、
+    // 精灵越大）；uDark=2：按 uReveal 整体淡入（星空等远景）；uDark=0 自带开关。
     float darkF;
+    float hot = 0.0;
     if (uDark < 0.5) {
       darkF = 1.0;
     } else if (uDark < 1.5) {
       float h = clamp((p.y - BASE_Y) / HEIGHT, 0.0, 1.0);
-      float trail = smoothstep(h, h + 0.09, uBeam);
-      float d = distance(p, uSpot);
-      float spot = exp(-d * d * 3.2) * uSpotI;
-      darkF = mix(0.14 * trail + 2.0 * spot, 1.0, uReveal);
+      float behind = uBeam - h;
+      float mottle = 0.6 + 0.4 * sin(p.x * 4.3 + p.z * 3.7 + ph * 1.7);
+      // 只有灯珠扫过的高度才带余温，越靠身后越暗
+      float trail = behind > 0.0 ? exp(-behind * 7.0) * mottle : 0.0;
+      vec3 ds = p - uSpot;
+      float d2 = dot(ds, ds);
+      hot = exp(-d2 * 5.0) * uSpotI;
+      float halo = exp(-d2 * 0.9) * uSpotI;
+      float lit = 0.015 * uSpotI + trail * 0.5 + hot * 2.0 + halo * 0.55;
+      darkF = mix(lit, 1.0, uReveal);
+      hot *= 1.0 - uReveal;
     } else {
       darkF = uReveal;
     }
 
-    vColor = aColor * (1.0 - aTwinkle * 0.45 + aTwinkle * 0.9 * tw) * darkF * uGain;
+    gl_PointSize = min(aSize * puls * (1.0 + 1.3 * hot) * uProj / max(dist, 0.2), 110.0);
+    gl_Position = projectionMatrix * mv;
+
+    vColor = aColor * (1.0 - aTwinkle * 0.45 + aTwinkle * 0.9 * tw) * uGain * darkF
+           + vec3(1.0, 0.80, 0.50) * hot * 0.55;
     // 按相对相机的距离衰减。用绝对距离的话整棵树会一起变暗，看着就发闷
     vFade = clamp(1.0 - (dist - uRef) * 0.085, 0.6, 1.12);
   }
@@ -146,7 +155,8 @@ const BULB_V = /* glsl */ `
     float on = smoothstep(-0.004, 0.012, age);
     float pop = age > 0.0 ? exp(-age * 9.0) : 0.0;
     float tw = 0.5 + 0.5 * sin(uTime * (1.1 + aPhase * 2.4) + aPhase * 6.283);
-    float bri = on * (1.0 + 6.0 * pop) * (0.82 + 0.18 * tw);
+    float vary = 0.78 + 0.44 * fract(aPhase * 5.31);
+    float bri = on * (1.0 + (4.0 + 4.0 * fract(aPhase * 2.17)) * pop) * (0.82 + 0.18 * tw) * vary;
 
     gl_PointSize = min(aSize * (1.0 + 0.9 * pop) * uProj / max(dist, 0.2), 260.0);
     gl_Position = projectionMatrix * mv;
@@ -199,16 +209,72 @@ const BURST_F = /* glsl */ `
     float r = dot(d, d);
     if (r > 0.25) discard;
     float a = pow(1.0 - r * 4.0, 3.0) * vA;
-    gl_FragColor = vec4(vec3(1.0, 0.9, 0.68) * a * 2.0, a);
+    gl_FragColor = vec4(vec3(1.0, 0.9, 0.68) * a, a);
   }
 `;
 
-// 全屏闪光：星爆那一刻把整块 slot 打成一片暖白
+// 全屏闪光：星爆那一刻轻轻提亮整块 slot（不做纯白遮屏，树要始终看得见）
 const FLASH_F = /* glsl */ `
   precision highp float;
   uniform float uFlash;
   void main() {
     gl_FragColor = vec4(vec3(1.0, 0.96, 0.88) * uFlash, 1.0);
+  }
+`;
+
+const PLANE_V = /* glsl */ `
+  varying vec2 vUv;
+  void main() {
+    vUv = uv;
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  }
+`;
+
+// 星冠实体：用五角星 SDF 画出凝实的暖白星体，碎点只做表面上的闪烁
+const STAR_F = /* glsl */ `
+  precision highp float;
+  uniform float uGain;
+  varying vec2 vUv;
+  float sdStar5(vec2 p, float r, float rf) {
+    const vec2 k1 = vec2(0.809016994375, -0.587785252292);
+    const vec2 k2 = vec2(-k1.x, k1.y);
+    p.x = abs(p.x);
+    p -= 2.0 * max(dot(k1, p), 0.0) * k1;
+    p -= 2.0 * max(dot(k2, p), 0.0) * k2;
+    p.x = abs(p.x);
+    p.y -= r;
+    vec2 ba = rf * vec2(-k1.y, k1.x) - vec2(0.0, 1.0);
+    float h = clamp(dot(p, ba) / dot(ba, ba), 0.0, r);
+    return length(p - ba * h) * sign(p.y * ba.x - p.x * ba.y);
+  }
+  void main() {
+    vec2 q = vUv * 2.0 - 1.0;
+    // 让一个星尖朝右，和粒子画出来的五角星对齐
+    q = vec2(q.y, -q.x) * 1.34;
+    float d = sdStar5(q, 1.0, 0.45);
+    float body = smoothstep(0.05, -0.03, d);
+    float halo = exp(-max(d, 0.0) * 5.0) * (1.0 - body);
+    float aura = exp(-dot(q, q) * 1.8) * 0.28;
+    vec3 col = vec3(1.0, 0.94, 0.80) * (body * 1.15 + halo * 0.45)
+             + vec3(1.0, 0.80, 0.45) * aura;
+    float a = clamp(body + halo * 0.4 + aura, 0.0, 1.0);
+    gl_FragColor = vec4(col * uGain, a);
+  }
+`;
+
+// 星爆的局部光晕：以星心为中心向外扩一圈暖光，只照亮树顶，不遮住整屏
+const STARFLASH_F = /* glsl */ `
+  precision highp float;
+  uniform float uBurstT;
+  varying vec2 vUv;
+  void main() {
+    float k = clamp(uBurstT / 0.6, 0.0, 1.0);
+    float e = 1.0 - pow(1.0 - k, 2.5);
+    vec2 q = vUv * 2.0 - 1.0;
+    float r = length(q) / mix(0.18, 1.0, e);
+    float core = exp(-r * r * 3.0);
+    float a = core * (1.0 - k) * (1.0 - k);
+    gl_FragColor = vec4(vec3(1.0, 0.86, 0.62) * a, a);
   }
 `;
 const SNOW_V = /* glsl */ `
@@ -223,6 +289,7 @@ const SNOW_V = /* glsl */ `
   uniform float uReveal;
   varying float vA;
   varying float vSoft;
+  varying float vWarm;
   void main() {
     vec3 p = position;
     float fall = mod(p.y - uTime * aSeed.y * 1.35 * uMotion, uFall);
@@ -237,10 +304,13 @@ const SNOW_V = /* glsl */ `
 
     float edge = smoothstep(0.0, 1.8, fall) * (1.0 - smoothstep(uFall - 2.6, uFall, fall));
     float near = 1.0 - smoothstep(-1.6, 0.4, mv.z);
-    // 点灯阶段只有当前灯珠附近的雪花被照亮，全场亮起后（uReveal=1）按原亮度
+    // 点灯阶段只有当前灯珠附近的雪花被照亮，近处更亮更暖
     vec3 ds = p - uSpotW;
-    float spot = exp(-dot(ds, ds) * 2.2) * uSpotI;
-    vA = edge * near * clamp(1.0 - (dist - 8.0) / 26.0, 0.25, 1.0) * (uReveal * 0.95 + spot * 3.2);
+    float d2 = dot(ds, ds);
+    float core = exp(-d2 * 3.4) * uSpotI;
+    float halo = exp(-d2 * 0.85) * uSpotI;
+    vA = edge * near * clamp(1.0 - (dist - 8.0) / 26.0, 0.25, 1.0) * (uReveal * 0.95 + core * 2.6 + halo * 0.55);
+    vWarm = clamp(core * 1.6, 0.0, 1.0);
     vSoft = aSeed.z;
   }
 `;
@@ -648,7 +718,6 @@ class TreeInstance implements SceneInstance {
   private camY = 0.95;
   private dist = 13.2;
   private frame = 1;
-  private starSpin = 0;
   private wasDown = false;
 
   constructor(q: Quality) {
@@ -711,6 +780,37 @@ class TreeInstance implements SceneInstance {
     add(buildStar(thumb ? 300 : 540), this.starMat, this.star);
     this.star.position.set(0, TIP_Y + 0.46, 0);
     this.scene.add(this.star);
+
+    /* 星冠实体（SDF 五角星）与星爆局部光晕 */
+    const starGeo = new THREE.PlaneGeometry(2.1, 2.1);
+    const starBodyMat = new THREE.ShaderMaterial({
+      uniforms: { uGain: this.uStarI },
+      vertexShader: PLANE_V,
+      fragmentShader: STAR_F,
+      transparent: true,
+      depthTest: false,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    const starBody = new THREE.Mesh(starGeo, starBodyMat);
+    starBody.renderOrder = 10;
+    this.owned.push(starGeo, starBodyMat);
+    this.star.add(starBody);
+
+    const starFlashGeo = new THREE.PlaneGeometry(5.6, 5.6);
+    const starFlashMat = new THREE.ShaderMaterial({
+      uniforms: { uBurstT: this.uBurstT },
+      vertexShader: PLANE_V,
+      fragmentShader: STARFLASH_F,
+      transparent: true,
+      depthTest: false,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    const starFlash = new THREE.Mesh(starFlashGeo, starFlashMat);
+    starFlash.renderOrder = 4000;
+    this.owned.push(starFlashGeo, starFlashMat);
+    this.star.add(starFlash);
 
     /* 灯珠：沿螺旋一颗颗点亮的暖光珠 */
     const bulbMat = new THREE.ShaderMaterial({
@@ -786,6 +886,7 @@ class TreeInstance implements SceneInstance {
         uniform vec3 uTint;
         varying float vA;
         varying float vSoft;
+        varying float vWarm;
         void main() {
           vec2 d = gl_PointCoord - 0.5;
           float r = length(d);
@@ -793,7 +894,8 @@ class TreeInstance implements SceneInstance {
           float core = smoothstep(0.5, 0.1, r);
           float ring = smoothstep(0.5, 0.38, r) * smoothstep(0.2, 0.42, r) * vSoft * 0.6;
           float a = (core * 0.88 + ring) * vA;
-          gl_FragColor = vec4(uTint * a, a);
+          vec3 col = mix(uTint, vec3(1.0, 0.83, 0.55), vWarm);
+          gl_FragColor = vec4(col * a, a);
         }
       `,
       transparent: true,
@@ -994,13 +1096,16 @@ class TreeInstance implements SceneInstance {
     if (this.introOn) this.pumpIntro(ctx.dt);
 
     this.star.quaternion.copy(this.camera.quaternion);
-    this.starSpin += ctx.dt * 0.1 * this.motion;
-    this.star.rotateZ(this.starSpin);
+    // 让一个星尖竖直朝上，再叠一点很慢的摇摆
+    this.star.rotateZ(Math.PI / 2 + Math.sin(this.t * 0.45) * 0.09);
 
     const settle = 1 + Math.sin(this.t * 1.15) * 0.06;
-    const grow = this.introOn ? 0.45 + 0.55 * smooth(T_STAR, T_STAR + 0.35, this.introT) : 1;
+    // 凝实：略微过冲后定住
+    const g = smooth(T_STAR, T_STAR + 0.5, this.introT);
+    const spring = 1 + 1.9 * Math.pow(g - 1, 3) + 0.9 * Math.pow(g - 1, 2);
+    const grow = this.introOn ? Math.max(0, spring) : 1;
     this.star.scale.setScalar(grow * settle);
-    const si = smooth(T_STAR, T_STAR + 0.4, this.introT);
+    const si = smooth(T_STAR, T_STAR + 0.45, this.introT);
     this.starMat.uniforms.uBoost.value = 1.75 * (1 + 1.4 * Math.sin(Math.PI * si));
   }
 
@@ -1031,9 +1136,10 @@ class TreeInstance implements SceneInstance {
     this.uBurstT.value = t >= T_BURST ? t - T_BURST : 99;
 
     const fd = t - T_BURST;
-    this.uFlash.value = fd <= 0 ? 0 : Math.min(1, fd / 0.07) * 3.0 * Math.exp(-fd * 3.6);
-    this.uReveal.value = smooth(T_BURST + 0.1, T_BURST + 0.95, t);
-    this.spinGate = smooth(T_BURST + 0.3, T_BURST + 1.15, t);
+    // 只做一记很轻的提亮，主要靠星心的局部光晕，不做白屏
+    this.uFlash.value = fd <= 0 ? 0 : Math.min(1, fd / 0.04) * 0.04 * Math.exp(-fd * 8.0);
+    this.uReveal.value = smooth(T_BURST + 0.05, T_BURST + 0.8, t);
+    this.spinGate = smooth(T_BURST + 0.25, T_BURST + 1.1, t);
 
     if (t >= T_END) {
       this.introOn = false;
