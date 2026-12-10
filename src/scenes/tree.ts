@@ -721,9 +721,9 @@ export const christmasTree: ParticleScene = {
   meta: {
     id: 'tree',
     title: '圣诞树',
-    subtitle: '暗夜荧光 · 分层针叶 · 灯串与飘雪',
+    subtitle: '暗夜荧光 · 灯串与飘雪',
     accent: '#5fe3a1',
-    hint: '拖拽旋转 · 移动鼠标产生视差',
+    hint: '按住拖动可以旋转 · 移动鼠标画面会跟着动',
   },
   create: (q) => new TreeInstance(q),
 };

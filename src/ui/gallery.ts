@@ -27,9 +27,7 @@ export class Gallery {
     const head = document.createElement('header');
     head.className = 'masthead';
     head.innerHTML = /* html */ `
-      <p class="eyebrow">PARTICLE GALLERY</p>
-      <h1>粒子图案</h1>
-      <p class="lede">全部由代码生成，没有一张贴图。卡片里的画面就是实时渲染的，点进去看全屏。</p>
+      <h1>婷婷的礼物合集</h1>
     `;
     root.appendChild(head);
 
@@ -37,11 +35,6 @@ export class Gallery {
     grid.className = 'grid';
     for (const s of this.scenes) grid.appendChild(this.card(s));
     root.appendChild(grid);
-
-    const foot = document.createElement('footer');
-    foot.className = 'colophon';
-    foot.innerHTML = /* html */ `<p>Three.js · 单上下文多视口渲染 · 自研两级辉光后期</p>`;
-    root.appendChild(foot);
 
     host.appendChild(root);
     this.root = root;
@@ -72,11 +65,6 @@ export class Gallery {
     const view = document.createElement('span');
     view.className = 'card__view';
     view.dataset.id = scene.meta.id;
-
-    const badge = document.createElement('span');
-    badge.className = 'card__badge';
-    badge.textContent = '实时渲染';
-    view.appendChild(badge);
 
     const body = document.createElement('span');
     body.className = 'card__body';

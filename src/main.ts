@@ -35,7 +35,7 @@ if (!canvas || !app) {
 function boot(canvas: HTMLCanvasElement, app: HTMLElement): void {
   const stage = new Stage(canvas);
   if (import.meta.env.DEV) (window as unknown as { __stage: Stage }).__stage = stage;
-  stage.onContextLost = () => fail('WebGL 上下文已丢失，请刷新页面。');
+  stage.onContextLost = () => fail('画面中断了，刷新一下就好。');
 
   const gallery = new Gallery(stage, SCENES, (scene) => goScene(scene.meta.id));
   gallery.mount(app);
