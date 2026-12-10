@@ -1012,13 +1012,12 @@ class TreeInstance implements SceneInstance {
         varying vec2 vUv;
         void main() {
           vec2 p = (vUv - 0.5) * 2.0;
-          float d = length(p * vec2(1.0, 1.45));
-          float pool = pow(max(0.0, 1.0 - d), 8.0);
+          float d = length(p);
+          float pool = pow(max(0.0, 1.0 - d), 4.0);
           float pulse = 0.88 + 0.12 * sin(uTime * 0.8);
           // 光池跟着整场点亮一起出现
           float gi = uReveal;
-          vec3 col = mix(vec3(0.14, 0.50, 0.34), vec3(1.0, 0.72, 0.38), 0.34) * pool * 0.085 * pulse * gi;
-          col += vec3(0.85, 0.72, 0.52) * exp(-pow((d - 0.10) * 6.5, 2.0)) * 0.016 * gi;
+          vec3 col = mix(vec3(0.14, 0.50, 0.34), vec3(1.0, 0.72, 0.38), 0.30) * pool * 0.075 * pulse * gi;
           gl_FragColor = vec4(col, 1.0);
         }
       `,
@@ -1026,7 +1025,8 @@ class TreeInstance implements SceneInstance {
       depthWrite: false,
       blending: THREE.AdditiveBlending,
     });
-    const groundGeo = new THREE.PlaneGeometry(13, 13);
+    // 半径要跟树底齐平：地面几乎是被平视的，光池一大就摊成横贯屏幕的雾带
+    const groundGeo = new THREE.PlaneGeometry(8, 8);
     const ground = new THREE.Mesh(groundGeo, groundMat);
     ground.rotation.x = -Math.PI / 2;
     ground.position.y = BASE_Y - 0.14;
