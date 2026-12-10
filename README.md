@@ -52,12 +52,12 @@ src/
 
 ```ts
 export interface ParticleScene {
-  meta: { id: string; title: string; subtitle: string; accent: string; hint: string };
+  meta: { id: string; title: string; subtitle: string; accent: string; hint: string; intro?: number };
   create(q: Quality): SceneInstance; // { scene, camera, update(ctx), dispose() }
 }
 ```
 
-`update(ctx)` 里能拿到 `time / dt / width / height / active / input`。`width`、`height` 是当前 slot 的内部分辨率，**所有和像素尺寸相关的量（点大小、屏幕空间渐变）都要按它算**，否则缩略图和全屏会不一致。`active` 为 false 表示这是卡片缩略图，应该走自动旋转而不是等用户交互。
+`update(ctx)` 里能拿到 `time / dt / width / height / active / input`。`width`、`height` 是当前 slot 的内部分辨率，**所有和像素尺寸相关的量（点大小、屏幕空间渐变）都要按它算**，否则缩略图和全屏会不一致。`active` 为 false 表示这是卡片缩略图，应该走自动旋转而不是等用户交互。`meta.intro` 是可选的出场时长（秒）：这段时间里详情页只放画面、不显示返回按钮和提示文字。
 
 2. 在 `src/scenes/index.ts` 的 `REGISTRY` 数组里加一行。
 
