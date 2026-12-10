@@ -39,6 +39,7 @@ const SPARK_V = /* glsl */ `
   uniform float uTime;
   uniform float uProj;
   uniform float uMotion;
+  uniform float uRef;
   varying vec3 vColor;
   varying float vFade;
   void main() {
@@ -58,7 +59,8 @@ const SPARK_V = /* glsl */ `
     gl_Position = projectionMatrix * mv;
 
     vColor = aColor * (1.0 - aTwinkle * 0.45 + aTwinkle * 0.9 * tw);
-    vFade = clamp(1.0 - (dist - 6.0) / 26.0, 0.18, 1.0);
+    // 按相对相机的距离衰减。用绝对距离的话整棵树会一起变暗，看着就发闷
+    vFade = clamp(1.0 - (dist - uRef) * 0.085, 0.6, 1.12);
   }
 `;
 
@@ -353,12 +355,12 @@ function buildDrift(n: number): THREE.BufferGeometry {
   const c = new THREE.Color();
   for (let i = 0; i < n; i++) {
     const ang = rnd() * Math.PI * 2;
-    const r = 0.85 + Math.pow(rnd(), 0.7) * 6.6;
+    const r = 0.85 + Math.pow(rnd(), 0.9) * 4.6;
     a.pos[i * 3] = Math.cos(ang) * r;
     a.pos[i * 3 + 1] = BASE_Y - 0.1 + Math.sin(r * 1.7) * 0.05 + rnd() * 0.06;
     a.pos[i * 3 + 2] = Math.sin(ang) * r * 0.85 - 0.6;
     c.copy(snow).lerp(warm, Math.max(0, 1 - r / 3.6) * 0.7);
-    const b = range(0.14, 0.55) * (1 - Math.min(r / 9, 0.8));
+    const b = range(0.1, 0.38) * (1 - Math.min(r / 6.5, 0.75));
     a.col[i * 3] = c.r * b;
     a.col[i * 3 + 1] = c.g * b;
     a.col[i * 3 + 2] = c.b * b;
@@ -403,11 +405,11 @@ function buildBokeh(n: number): THREE.BufferGeometry {
     a.pos[i * 3 + 1] = range(-3.4, 8.5);
     a.pos[i * 3 + 2] = range(-22, -5);
     c.copy(rnd() < 0.55 ? warm : cool);
-    const b = range(0.06, 0.24);
+    const b = range(0.05, 0.17);
     a.col[i * 3] = c.r * b;
     a.col[i * 3 + 1] = c.g * b;
     a.col[i * 3 + 2] = c.b * b;
-    a.siz[i] = range(0.04, 0.16);
+    a.siz[i] = range(0.035, 0.12);
     a.pha[i] = rnd();
     a.twk[i] = range(0.1, 0.5);
   }
@@ -424,6 +426,7 @@ class TreeInstance implements SceneInstance {
   private uMotion = { value: 1 };
   private uRes = { value: new THREE.Vector2(1, 1) };
   private uFall = { value: 24 };
+  private uRef = { value: 13.2 };
 
   private world = new THREE.Group();
   private spin = new THREE.Group();
@@ -463,6 +466,7 @@ class TreeInstance implements SceneInstance {
           uTime: this.uTime,
           uProj: this.uProj,
           uMotion: this.uMotion,
+          uRef: this.uRef,
           uBoost: { value: boost },
         },
         vertexShader: SPARK_V,
@@ -585,10 +589,10 @@ class TreeInstance implements SceneInstance {
         void main() {
           vec2 p = (vUv - 0.5) * 2.0;
           float d = length(p * vec2(1.0, 1.45));
-          float pool = pow(max(0.0, 1.0 - d), 5.5);
+          float pool = pow(max(0.0, 1.0 - d), 8.0);
           float pulse = 0.88 + 0.12 * sin(uTime * 0.8);
-          vec3 col = mix(vec3(0.14, 0.50, 0.34), vec3(1.0, 0.72, 0.38), 0.34) * pool * 0.12 * pulse;
-          col += vec3(0.85, 0.72, 0.52) * exp(-pow((d - 0.10) * 5.5, 2.0)) * 0.02;
+          vec3 col = mix(vec3(0.14, 0.50, 0.34), vec3(1.0, 0.72, 0.38), 0.34) * pool * 0.085 * pulse;
+          col += vec3(0.85, 0.72, 0.52) * exp(-pow((d - 0.10) * 6.5, 2.0)) * 0.016;
           gl_FragColor = vec4(col, 1.0);
         }
       `,
@@ -616,24 +620,24 @@ class TreeInstance implements SceneInstance {
         float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
         void main() {
           vec2 uv = vUv;
-          vec3 low = vec3(0.020, 0.021, 0.033);
-          vec3 mid = vec3(0.014, 0.034, 0.050);
-          vec3 high = vec3(0.008, 0.014, 0.030);
+          vec3 low = vec3(0.0075, 0.0085, 0.017);
+          vec3 mid = vec3(0.0055, 0.016, 0.028);
+          vec3 high = vec3(0.0028, 0.006, 0.015);
           vec3 c = mix(low, mid, smoothstep(0.0, 0.55, uv.y));
           c = mix(c, high, smoothstep(0.45, 1.0, uv.y));
 
           vec2 g = (uv - vec2(0.5, 0.40)) * vec2(uRes.x / max(uRes.y, 1.0), 1.0);
           float d = length(g);
-          c += vec3(0.030, 0.085, 0.062) * exp(-d * d * 5.2) * (0.85 + 0.15 * sin(uTime * 0.5));
-          c += vec3(0.070, 0.048, 0.022) * exp(-pow(max(d - 0.06, 0.0) * 4.2, 2.0)) * 0.55;
+          c += vec3(0.014, 0.044, 0.032) * exp(-d * d * 12.5) * (0.85 + 0.15 * sin(uTime * 0.5));
+          c += vec3(0.048, 0.031, 0.014) * exp(-pow(max(d - 0.05, 0.0) * 5.6, 2.0)) * 0.5;
 
           vec2 cell = floor(uv * vec2(170.0, 96.0));
           float h = hash(cell);
           if (h > 0.984) {
             vec2 f = fract(uv * vec2(170.0, 96.0)) - 0.5;
             float tw = 0.5 + 0.5 * sin(uTime * (0.6 + h * 3.0) + h * 42.0);
-            float sp = exp(-dot(f, f) * 30.0) * (0.18 + 0.62 * tw);
-            c += vec3(0.55, 0.70, 0.95) * sp * (0.35 + 0.65 * smoothstep(0.15, 0.9, uv.y));
+            float sp = exp(-dot(f, f) * 44.0) * (0.22 + 0.85 * tw);
+            c += vec3(0.62, 0.76, 1.0) * sp * (0.35 + 0.65 * smoothstep(0.15, 0.9, uv.y));
           }
           gl_FragColor = vec4(c, 1.0);
         }
@@ -664,6 +668,7 @@ class TreeInstance implements SceneInstance {
     const back = aspect < 0.85 ? 1.3 : aspect < 1.15 ? 1.12 : 1;
     const target = this.dist * back * this.frame;
     if (Math.abs(this.camera.position.z - target) > 0.01) this.camera.position.z = target;
+    this.uRef.value = target;
 
     if (ctx.active) {
       const inp = ctx.input;

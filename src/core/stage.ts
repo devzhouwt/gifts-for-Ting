@@ -210,7 +210,7 @@ export class Stage {
         uI1: { value: 0 },
         uI2: { value: 0 },
         uExposure: { value: qName === 'thumb' ? 1.06 : 1.1 },
-        uVignette: { value: qName === 'thumb' ? 0 : 0.5 },
+        uVignette: { value: qName === 'thumb' ? 0 : 0.62 },
       },
       vertexShader: COMPOSITE_V,
       fragmentShader: COMPOSITE_F,
@@ -377,8 +377,8 @@ export class Stage {
         this.renderer.setRenderTarget(null);
         u.tGlow1.value = g.g1;
         u.tGlow2.value = g.g2 ?? this.dummy;
-        u.uI1.value = levels === 2 ? 0.62 : 0.5;
-        u.uI2.value = levels === 2 ? 0.42 : 0;
+        u.uI1.value = levels === 2 ? 0.5 : 0.45;
+        u.uI2.value = levels === 2 ? 0.22 : 0;
       }
       u.uAlpha.value = s.alpha;
       u.uRadius.value = s.radius * this.dpr;
