@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="dark" />
+    <meta name="description" content="用代码生成的粒子图案画廊，卡片即实时缩略图，点击进入全屏。" />
+    <title>粒子图案画廊</title>
+  </head>
+  <body>
+    <canvas id="gl" aria-hidden="true"></canvas>
+    <div id="app"></div>
+    <div id="veil"></div>
+
+    <div id="fallback" hidden>
+      <div class="fallback__box">
+        <h2>无法启动渲染</h2>
+        <p>浏览器可能没有可用的 WebGL，或硬件加速被禁用。</p>
+        <button type="button" onclick="location.reload()">重新加载</button>
+      </div>
+    </div>
+
+    <noscript>本站的粒子效果需要 JavaScript。</noscript>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
