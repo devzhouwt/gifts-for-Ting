@@ -1,5 +1,5 @@
 import type { Rect, Stage } from '../core/stage';
-import { detailQualityName } from '../core/quality';
+import { detailQualityName, reducedMotion } from '../core/quality';
 import { THUMB_RADIUS, thumbSlotId, type Gallery } from './gallery';
 import type { ParticleScene } from '../scenes/types';
 import { goGallery } from './router';
@@ -37,6 +37,7 @@ export class Detail {
   private from: Rect = { x: 0, y: 0, w: 1, h: 1 };
   private thumbId: string | null = null;
   private sceneId: string | null = null;
+  private settledTimer = 0;
 
   constructor(
     private stage: Stage,
@@ -100,13 +101,17 @@ export class Detail {
     this.gallery.setHidden(true);
     this.t = 0;
     this.mode = 'opening';
-    requestAnimationFrame(() => this.el.classList.add('is-settled'));
+    // 有出场仪式的场景先让画面演完，再淡入返回按钮/标题/操作提示
+    window.clearTimeout(this.settledTimer);
+    const intro = reducedMotion ? 0 : (scene.meta.intro ?? 0);
+    this.settledTimer = window.setTimeout(() => this.el.classList.add('is-settled'), intro * 1000);
   }
 
   close(): void {
     if (this.mode === 'closed' || this.mode === 'closing') return;
     this.mode = 'closing';
     this.t = 1;
+    window.clearTimeout(this.settledTimer);
     this.gallery.resumeThumbs();
     if (this.sceneId) this.gallery.keepThumb(this.sceneId);
     this.gallery.setHidden(false);

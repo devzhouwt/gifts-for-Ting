@@ -17,10 +17,14 @@
 html {
   /* 详情页锁定滚动时不产生横向跳动 */
   scrollbar-gutter: stable;
+  /* 兜底底色，避免滚动条槽位露白 */
+  background: var(--bg);
 }
 
 html.is-immersive {
   overflow: hidden;
+  /* 锁滚动后不再预留槽位，固定画布才能铺满整屏 */
+  scrollbar-gutter: auto;
 }
 
 body {

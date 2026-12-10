@@ -14,6 +14,18 @@ const GOLD = 2.399963229728653;
 
 const rnd = Math.random;
 const range = (a: number, b: number) => a + rnd() * (b - a);
+const clamp01 = (x: number) => Math.min(1, Math.max(0, x));
+const smooth = (a: number, b: number, x: number) => {
+  const t = clamp01((x - a) / (b - a));
+  return t * t * (3 - 2 * t);
+};
+
+/* 出场仪式时间轴（秒）：灯珠自下而上 → 星冠点亮 → 星爆 → 全场亮起 */
+const T_BEAD0 = 0.35;
+const T_BEAD1 = 2.9;
+const T_STAR = 2.95;
+const T_BURST = 3.65;
+const T_END = 5.1;
 
 /** 高度比例 u(0 尖 → 1 底) 处的树表半径，含分层裙摆 */
 function surfaceRadius(u: number): number {
@@ -40,8 +52,12 @@ const SPARK_V = /* glsl */ `
   uniform float uProj;
   uniform float uMotion;
   uniform float uRef;
-  uniform float uIntro;
-  uniform float uIntroOn;
+  uniform float uBeam;
+  uniform vec3 uSpot;
+  uniform float uSpotI;
+  uniform float uReveal;
+  uniform float uGain;
+  uniform float uDark;
   varying vec3 vColor;
   varying float vFade;
   const float BASE_Y = ${BASE_Y.toFixed(4)};
@@ -54,34 +70,31 @@ const SPARK_V = /* glsl */ `
     p.x += sin(uTime * 0.75 + ph + p.y * 0.9) * sway * uMotion;
     p.z += cos(uTime * 0.61 + ph * 1.3) * sway * 0.8 * uMotion;
 
-    // 出场：按高度错峰点亮，底层的点先就位。整体从缩着、暗着、偏转一点的状态
-    // 舒展开，同时有一道光带自下而上扫过。
-    float e = 1.0;
-    float flash = 0.0;
-    if (uIntroOn > 0.5) {
-      float delay = clamp((p.y - BASE_Y) / HEIGHT, 0.0, 1.0) * 0.55;
-      float t = clamp((uIntro - delay) / 0.45, 0.0, 1.0);
-      e = 1.0 - pow(1.0 - t, 3.0);
-      flash = sin(3.14159265 * t);
-      float ang = (1.0 - e) * 0.32;
-      float sc = mix(0.87, 1.0, e);
-      float ca = cos(ang), sa = sin(ang);
-      vec2 xz = vec2(p.x, p.z) * sc;
-      p.x = xz.x * ca - xz.y * sa;
-      p.z = xz.x * sa + xz.y * ca;
-      p.y = mix(p.y - 0.5, p.y, e);
-    }
-
     vec4 mv = modelViewMatrix * vec4(p, 1.0);
     float dist = -mv.z;
     float tw = 0.5 + 0.5 * sin(uTime * (1.4 + aTwinkle * 2.2) + ph);
     float puls = 1.0 + aTwinkle * 0.55 * (tw - 0.5);
 
-    gl_PointSize = min(aSize * (0.82 + 0.18 * e) * puls * uProj / max(dist, 0.2), 110.0);
+    gl_PointSize = min(aSize * puls * uProj / max(dist, 0.2), 110.0);
     gl_Position = projectionMatrix * mv;
 
-    vColor = aColor * (1.0 - aTwinkle * 0.45 + aTwinkle * 0.9 * tw)
-             * (0.3 + 0.7 * e) * (1.0 + 1.45 * flash);
+    // uDark=1：点灯阶段这棵树是暗的，只有灯珠已经扫过的高度（trail）和
+    // 当前灯珠附近（spot）被照亮。uDark=2：按 uReveal 整体淡入（星空等远景）。
+    // uDark=0：自带开关（星冠用它自己的 uGain）。
+    float darkF;
+    if (uDark < 0.5) {
+      darkF = 1.0;
+    } else if (uDark < 1.5) {
+      float h = clamp((p.y - BASE_Y) / HEIGHT, 0.0, 1.0);
+      float trail = smoothstep(h, h + 0.09, uBeam);
+      float d = distance(p, uSpot);
+      float spot = exp(-d * d * 3.2) * uSpotI;
+      darkF = mix(0.14 * trail + 2.0 * spot, 1.0, uReveal);
+    } else {
+      darkF = uReveal;
+    }
+
+    vColor = aColor * (1.0 - aTwinkle * 0.45 + aTwinkle * 0.9 * tw) * darkF * uGain;
     // 按相对相机的距离衰减。用绝对距离的话整棵树会一起变暗，看着就发闷
     vFade = clamp(1.0 - (dist - uRef) * 0.085, 0.6, 1.12);
   }
@@ -112,6 +125,92 @@ const FULLSCREEN_V = /* glsl */ `
   }
 `;
 
+// 灯珠：一颗大而软的暖光点。aOrder 是它在螺旋上的顺序，uBeam 越过它时点亮并闪一下。
+const BULB_V = /* glsl */ `
+  attribute vec3 aColor;
+  attribute float aSize;
+  attribute float aPhase;
+  attribute float aOrder;
+  uniform float uTime;
+  uniform float uProj;
+  uniform float uRef;
+  uniform float uBeam;
+  varying vec3 vColor;
+  varying float vFade;
+  void main() {
+    vec3 p = position;
+    vec4 mv = modelViewMatrix * vec4(p, 1.0);
+    float dist = -mv.z;
+
+    float age = uBeam - aOrder;
+    float on = smoothstep(-0.004, 0.012, age);
+    float pop = age > 0.0 ? exp(-age * 9.0) : 0.0;
+    float tw = 0.5 + 0.5 * sin(uTime * (1.1 + aPhase * 2.4) + aPhase * 6.283);
+    float bri = on * (1.0 + 6.0 * pop) * (0.82 + 0.18 * tw);
+
+    gl_PointSize = min(aSize * (1.0 + 0.9 * pop) * uProj / max(dist, 0.2), 260.0);
+    gl_Position = projectionMatrix * mv;
+    vColor = aColor * bri;
+    vFade = clamp(1.0 - (dist - uRef) * 0.085, 0.6, 1.12);
+  }
+`;
+
+const BULB_F = /* glsl */ `
+  precision highp float;
+  uniform float uBoost;
+  varying vec3 vColor;
+  varying float vFade;
+  void main() {
+    vec2 d = gl_PointCoord - 0.5;
+    float r = length(d);
+    if (r > 0.5) discard;
+    float core = 1.0 - smoothstep(0.05, 0.5, r);
+    float halo = 1.0 - smoothstep(0.0, 0.5, r);
+    float a = pow(core, 3.0) * 1.6 + pow(halo, 2.5) * 0.3;
+    vec3 c = vColor * uBoost * a * vFade;
+    gl_FragColor = vec4(c, a * vFade);
+  }
+`;
+
+// 星冠炸开的碎片：从星心沿随机方向飞散，0.55s 内淡出
+const BURST_V = /* glsl */ `
+  attribute vec3 aDir;
+  attribute float aSpd;
+  attribute float aSize;
+  uniform float uProj;
+  uniform float uBurstT;
+  varying float vA;
+  void main() {
+    float k = clamp(uBurstT / 0.62, 0.0, 1.0);
+    float e = 1.0 - pow(1.0 - k, 3.0);
+    vec3 p = position + aDir * aSpd * e * 5.2;
+    vec4 mv = modelViewMatrix * vec4(p, 1.0);
+    gl_PointSize = min(aSize * (1.0 - 0.65 * k) * uProj / max(-mv.z, 0.3), 150.0);
+    gl_Position = projectionMatrix * mv;
+    vA = (1.0 - k) * (1.0 - k);
+  }
+`;
+
+const BURST_F = /* glsl */ `
+  precision highp float;
+  varying float vA;
+  void main() {
+    vec2 d = gl_PointCoord - 0.5;
+    float r = dot(d, d);
+    if (r > 0.25) discard;
+    float a = pow(1.0 - r * 4.0, 3.0) * vA;
+    gl_FragColor = vec4(vec3(1.0, 0.9, 0.68) * a * 2.0, a);
+  }
+`;
+
+// 全屏闪光：星爆那一刻把整块 slot 打成一片暖白
+const FLASH_F = /* glsl */ `
+  precision highp float;
+  uniform float uFlash;
+  void main() {
+    gl_FragColor = vec4(vec3(1.0, 0.96, 0.88) * uFlash, 1.0);
+  }
+`;
 const SNOW_V = /* glsl */ `
   attribute vec3 aSeed;
   attribute float aSize;
@@ -119,6 +218,9 @@ const SNOW_V = /* glsl */ `
   uniform float uProj;
   uniform float uMotion;
   uniform float uFall;
+  uniform vec3 uSpotW;
+  uniform float uSpotI;
+  uniform float uReveal;
   varying float vA;
   varying float vSoft;
   void main() {
@@ -135,7 +237,10 @@ const SNOW_V = /* glsl */ `
 
     float edge = smoothstep(0.0, 1.8, fall) * (1.0 - smoothstep(uFall - 2.6, uFall, fall));
     float near = 1.0 - smoothstep(-1.6, 0.4, mv.z);
-    vA = edge * near * clamp(1.0 - (dist - 8.0) / 26.0, 0.25, 1.0);
+    // 点灯阶段只有当前灯珠附近的雪花被照亮，全场亮起后（uReveal=1）按原亮度
+    vec3 ds = p - uSpotW;
+    float spot = exp(-dot(ds, ds) * 2.2) * uSpotI;
+    vA = edge * near * clamp(1.0 - (dist - 8.0) / 26.0, 0.25, 1.0) * (uReveal * 0.95 + spot * 3.2);
     vSoft = aSeed.z;
   }
 `;
@@ -439,6 +544,69 @@ function buildBokeh(n: number): THREE.BufferGeometry {
   return sparkGeometry(a);
 }
 
+/** 灯串螺旋上的第 f(0 底 → 1 顶) 颗灯珠的位置，点灯光斑也走这条线 */
+function bulbAt(f: number, out: THREE.Vector3): THREE.Vector3 {
+  const u = 0.985 - 0.955 * f;
+  const ang = f * Math.PI * 2 * HELIX_TURNS;
+  const R = surfaceRadius(u) * 1.1 + 0.13;
+  return out.set(Math.cos(ang) * R, yFromU(u), Math.sin(ang) * R);
+}
+
+function buildBulbs(n: number): THREE.BufferGeometry {
+  const pos = new Float32Array(n * 3);
+  const col = new Float32Array(n * 3);
+  const siz = new Float32Array(n);
+  const pha = new Float32Array(n);
+  const ord = new Float32Array(n);
+  const c = new THREE.Color();
+  const v = new THREE.Vector3();
+  for (let i = 0; i < n; i++) {
+    const f = n === 1 ? 0 : i / (n - 1);
+    bulbAt(f, v);
+    pos[i * 3] = v.x;
+    pos[i * 3 + 1] = v.y;
+    pos[i * 3 + 2] = v.z;
+    c.copy(i % 7 === 3 ? BULBS[2 + Math.floor(rnd() * 3)] : BULBS[Math.floor(rnd() * 2)]);
+    col[i * 3] = c.r;
+    col[i * 3 + 1] = c.g;
+    col[i * 3 + 2] = c.b;
+    siz[i] = range(0.15, 0.22);
+    pha[i] = rnd();
+    ord[i] = f;
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('aColor', new THREE.Float32BufferAttribute(col, 3));
+  g.setAttribute('aSize', new THREE.Float32BufferAttribute(siz, 1));
+  g.setAttribute('aPhase', new THREE.Float32BufferAttribute(pha, 1));
+  g.setAttribute('aOrder', new THREE.Float32BufferAttribute(ord, 1));
+  g.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0, 0), 40);
+  return g;
+}
+
+function buildBurst(n: number): THREE.BufferGeometry {
+  const pos = new Float32Array(n * 3);
+  const dir = new Float32Array(n * 3);
+  const siz = new Float32Array(n);
+  const spd = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const th = rnd() * Math.PI * 2;
+    const ph = Math.acos(range(-1, 1));
+    dir[i * 3] = Math.sin(ph) * Math.cos(th);
+    dir[i * 3 + 1] = Math.cos(ph);
+    dir[i * 3 + 2] = Math.sin(ph) * Math.sin(th);
+    siz[i] = range(0.05, 0.17);
+    spd[i] = range(0.55, 1.15);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('aDir', new THREE.Float32BufferAttribute(dir, 3));
+  g.setAttribute('aSize', new THREE.Float32BufferAttribute(siz, 1));
+  g.setAttribute('aSpd', new THREE.Float32BufferAttribute(spd, 1));
+  g.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0, 0), 14);
+  return g;
+}
+
 /* ---------------- 实例 ---------------- */
 class TreeInstance implements SceneInstance {
   scene = new THREE.Scene();
@@ -450,8 +618,20 @@ class TreeInstance implements SceneInstance {
   private uRes = { value: new THREE.Vector2(1, 1) };
   private uFall = { value: 24 };
   private uRef = { value: 13.2 };
-  private uIntro = { value: 1 };
+  private uBeam = { value: 1.6 };
+  private uSpot = { value: new THREE.Vector3() };
+  private uSpotW = { value: new THREE.Vector3() };
+  private uSpotI = { value: 0 };
+  private uReveal = { value: 1 };
+  private uStarI = { value: 1 };
+  private uBurstT = { value: 99 };
+  private uFlash = { value: 0 };
+  private uBulbBoost = { value: 2 };
   private starMat!: THREE.ShaderMaterial;
+  private introOn = false;
+  private introT = 0;
+  private spinGate = 1;
+  private spotLocal = new THREE.Vector3();
 
   private world = new THREE.Group();
   private spin = new THREE.Group();
@@ -478,8 +658,15 @@ class TreeInstance implements SceneInstance {
     const thumb = q.name === 'thumb';
     // 卡片是横向窗口，树按高度构图会偏小，缩略图拉近一点让它占满画面
     this.frame = thumb ? 0.94 : 1;
-    // 缩略图和「减少动效」都不放出场动画，直接是稳定态
-    this.uIntro.value = thumb || reducedMotion ? 1 : 0;
+    // 缩略图和「减少动效」不放出场仪式，直接是稳定态
+    this.introOn = !thumb && !reducedMotion;
+    if (this.introOn) {
+      this.uBeam.value = 0;
+      this.uReveal.value = 0;
+      this.uStarI.value = 0;
+      this.uSpotI.value = 0;
+      this.spinGate = 0;
+    }
 
     this.camera = new THREE.PerspectiveCamera(42, 1, 0.1, 90);
     this.camera.position.set(0, this.camY, this.dist);
@@ -487,15 +674,20 @@ class TreeInstance implements SceneInstance {
     this.world.add(this.spin);
     this.scene.add(this.world);
 
-    const spark = (boost: number, intro = false): THREE.ShaderMaterial => {
+    // dark: 0 自带开关(gain) / 1 随灯珠逐步点亮 / 2 整体随 uReveal 淡入
+    const spark = (boost: number, dark = 0, gain: { value: number } = { value: 1 }): THREE.ShaderMaterial => {
       const m = new THREE.ShaderMaterial({
         uniforms: {
           uTime: this.uTime,
           uProj: this.uProj,
           uMotion: this.uMotion,
           uRef: this.uRef,
-          uIntro: this.uIntro,
-          uIntroOn: { value: intro ? 1 : 0 },
+          uBeam: this.uBeam,
+          uSpot: this.uSpot,
+          uSpotI: this.uSpotI,
+          uReveal: this.uReveal,
+          uGain: gain,
+          uDark: { value: dark },
           uBoost: { value: boost },
         },
         vertexShader: SPARK_V,
@@ -512,16 +704,67 @@ class TreeInstance implements SceneInstance {
       parent.add(new THREE.Points(geo, mat));
     };
 
-    add(buildCanopy(Math.max(900, Math.round(26000 * s))), spark(1, true), this.spin);
-    add(buildGarland(Math.max(120, Math.round(1250 * Math.min(1, s * 2.2)))), spark(1.6, true), this.spin);
-    add(buildTrunk(Math.max(60, Math.round(420 * s))), spark(1, true), this.spin);
-    this.starMat = spark(1.75);
+    add(buildCanopy(Math.max(900, Math.round(26000 * s))), spark(1, 1), this.spin);
+    add(buildGarland(Math.max(120, Math.round(1250 * Math.min(1, s * 2.2)))), spark(1.6, 1), this.spin);
+    add(buildTrunk(Math.max(60, Math.round(420 * s))), spark(1, 1), this.spin);
+    this.starMat = spark(1.75, 0, this.uStarI);
     add(buildStar(thumb ? 300 : 540), this.starMat, this.star);
     this.star.position.set(0, TIP_Y + 0.46, 0);
     this.scene.add(this.star);
 
-    add(buildDrift(Math.max(120, Math.round(1100 * s))), spark(1, true), this.scene);
-    add(buildBokeh(thumb ? 80 : 240), spark(1), this.scene);
+    /* 灯珠：沿螺旋一颗颗点亮的暖光珠 */
+    const bulbMat = new THREE.ShaderMaterial({
+      uniforms: {
+        uTime: this.uTime,
+        uProj: this.uProj,
+        uRef: this.uRef,
+        uBeam: this.uBeam,
+        uBoost: this.uBulbBoost,
+      },
+      vertexShader: BULB_V,
+      fragmentShader: BULB_F,
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    this.owned.push(bulbMat);
+    add(buildBulbs(96), bulbMat, this.spin);
+
+    /* 星爆碎片 */
+    const burstMat = new THREE.ShaderMaterial({
+      uniforms: { uProj: this.uProj, uBurstT: this.uBurstT },
+      vertexShader: BURST_V,
+      fragmentShader: BURST_F,
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    this.owned.push(burstMat);
+    const burst = new THREE.Points(buildBurst(thumb ? 80 : 380), burstMat);
+    burst.position.set(0, TIP_Y + 0.46, 0);
+    burst.frustumCulled = false;
+    this.owned.push(burst.geometry);
+    this.scene.add(burst);
+
+    /* 全屏闪光 */
+    const flashMat = new THREE.ShaderMaterial({
+      uniforms: { uFlash: this.uFlash },
+      vertexShader: FULLSCREEN_V,
+      fragmentShader: FLASH_F,
+      transparent: true,
+      depthTest: false,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    const flashGeo = new THREE.PlaneGeometry(2, 2);
+    const flash = new THREE.Mesh(flashGeo, flashMat);
+    flash.frustumCulled = false;
+    flash.renderOrder = 5000;
+    this.owned.push(flashGeo, flashMat);
+    this.scene.add(flash);
+
+    add(buildDrift(Math.max(120, Math.round(1100 * s))), spark(1, 1), this.scene);
+    add(buildBokeh(thumb ? 80 : 240), spark(1, 2), this.scene);
 
     /* 飘雪 */
     const snow = buildSnow(Math.max(400, Math.round(3400 * Math.min(1, s * 1.6))));
@@ -532,6 +775,9 @@ class TreeInstance implements SceneInstance {
         uProj: this.uProj,
         uMotion: this.uMotion,
         uFall: this.uFall,
+        uSpotW: this.uSpotW,
+        uSpotI: this.uSpotI,
+        uReveal: this.uReveal,
         uTint: { value: new THREE.Color('#eaf6ff') },
       },
       vertexShader: SNOW_V,
@@ -563,6 +809,7 @@ class TreeInstance implements SceneInstance {
         uTime: this.uTime,
         uProj: this.uProj,
         uMotion: this.uMotion,
+        uReveal: this.uReveal,
         uTint: { value: new THREE.Color('#ffcf87') },
       },
       vertexShader: /* glsl */ `
@@ -571,6 +818,7 @@ class TreeInstance implements SceneInstance {
         uniform float uTime;
         uniform float uProj;
         uniform float uMotion;
+        uniform float uReveal;
         varying float vA;
         void main() {
           vec3 p = position;
@@ -581,7 +829,7 @@ class TreeInstance implements SceneInstance {
           vec4 mv = modelViewMatrix * vec4(p, 1.0);
           gl_PointSize = min(aSize * (1.0 - life * 0.5) * uProj / max(-mv.z, 0.3), 80.0);
           gl_Position = projectionMatrix * mv;
-          vA = sin(life * 3.14159) * 0.9;
+          vA = sin(life * 3.14159) * 0.9 * uReveal;
         }
       `,
       fragmentShader: /* glsl */ `
@@ -604,7 +852,7 @@ class TreeInstance implements SceneInstance {
 
     /* 地面光池 */
     const groundMat = new THREE.ShaderMaterial({
-      uniforms: { uTime: this.uTime, uIntro: this.uIntro },
+      uniforms: { uTime: this.uTime, uReveal: this.uReveal },
       vertexShader: /* glsl */ `
         varying vec2 vUv;
         void main() {
@@ -615,15 +863,15 @@ class TreeInstance implements SceneInstance {
       fragmentShader: /* glsl */ `
         precision highp float;
         uniform float uTime;
-        uniform float uIntro;
+        uniform float uReveal;
         varying vec2 vUv;
         void main() {
           vec2 p = (vUv - 0.5) * 2.0;
           float d = length(p * vec2(1.0, 1.45));
           float pool = pow(max(0.0, 1.0 - d), 8.0);
           float pulse = 0.88 + 0.12 * sin(uTime * 0.8);
-          // 出场时光池先亮一档再收回，像树是从地面长出来的
-          float gi = mix(1.7, 1.0, clamp(uIntro, 0.0, 1.0));
+          // 光池跟着整场点亮一起出现
+          float gi = uReveal;
           vec3 col = mix(vec3(0.14, 0.50, 0.34), vec3(1.0, 0.72, 0.38), 0.34) * pool * 0.085 * pulse * gi;
           col += vec3(0.85, 0.72, 0.52) * exp(-pow((d - 0.10) * 6.5, 2.0)) * 0.016 * gi;
           gl_FragColor = vec4(col, 1.0);
@@ -643,12 +891,13 @@ class TreeInstance implements SceneInstance {
 
     /* 夜空背景：填满整个 slot，保证 RT 不透明 */
     const bgMat = new THREE.ShaderMaterial({
-      uniforms: { uTime: this.uTime, uRes: this.uRes },
+      uniforms: { uTime: this.uTime, uRes: this.uRes, uReveal: this.uReveal },
       vertexShader: FULLSCREEN_V,
       fragmentShader: /* glsl */ `
         precision highp float;
         uniform float uTime;
         uniform vec2 uRes;
+        uniform float uReveal;
         varying vec2 vUv;
         float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
         void main() {
@@ -672,7 +921,7 @@ class TreeInstance implements SceneInstance {
             float sp = exp(-dot(f, f) * 44.0) * (0.22 + 0.85 * tw);
             c += vec3(0.62, 0.76, 1.0) * sp * (0.35 + 0.65 * smoothstep(0.15, 0.9, uv.y));
           }
-          gl_FragColor = vec4(c, 1.0);
+          gl_FragColor = vec4(c * uReveal, 1.0);
         }
       `,
       depthTest: false,
@@ -714,7 +963,7 @@ class TreeInstance implements SceneInstance {
       } else {
         this.yaw += this.yawVel * ctx.dt * 3.2;
         this.yawVel *= Math.pow(0.05, ctx.dt);
-        this.yaw += ctx.dt * 0.055 * this.motion;
+        this.yaw += ctx.dt * 0.055 * this.motion * this.spinGate;
       }
       this.wasDown = inp.down;
 
@@ -729,7 +978,7 @@ class TreeInstance implements SceneInstance {
       this.camera.lookAt(this.camX * 0.22, 0.12, 0);
     } else {
       // 缩略图：固定小俯角 + 缓慢自转，不做交互
-      this.yaw += ctx.dt * 0.12 * this.motion;
+      this.yaw += ctx.dt * 0.12 * this.motion * this.spinGate;
       this.pitch += (-0.05 - this.pitch) * Math.min(1, ctx.dt * 3);
       this.world.rotation.x = this.pitch;
       this.camX += (0 - this.camX) * Math.min(1, ctx.dt * 2);
@@ -742,21 +991,60 @@ class TreeInstance implements SceneInstance {
     this.spin.rotation.y = this.yaw;
     this.world.position.y = Math.sin(this.t * 0.6) * 0.02;
 
-    if (this.uIntro.value < 1) {
-      this.uIntro.value = Math.min(1, this.uIntro.value + ctx.dt / 1.4);
-    }
+    if (this.introOn) this.pumpIntro(ctx.dt);
 
     this.star.quaternion.copy(this.camera.quaternion);
     this.starSpin += ctx.dt * 0.1 * this.motion;
     this.star.rotateZ(this.starSpin);
 
-    // 星冠最后登场：从小点弹到位，同时补一记闪光
-    const si = Math.min(1, Math.max(0, (this.uIntro.value - 0.62) / 0.38));
-    const sx = si - 1;
-    const pop = 1 + 2.70158 * sx * sx * sx + 1.70158 * sx * sx;
     const settle = 1 + Math.sin(this.t * 1.15) * 0.06;
-    this.star.scale.setScalar((0.12 + 0.88 * pop) * settle);
-    this.starMat.uniforms.uBoost.value = 1.75 * (1 + 1.5 * Math.sin(Math.PI * si));
+    const grow = this.introOn ? 0.45 + 0.55 * smooth(T_STAR, T_STAR + 0.35, this.introT) : 1;
+    this.star.scale.setScalar(grow * settle);
+    const si = smooth(T_STAR, T_STAR + 0.4, this.introT);
+    this.starMat.uniforms.uBoost.value = 1.75 * (1 + 1.4 * Math.sin(Math.PI * si));
+  }
+
+  private pumpIntro(dt: number): void {
+    const t = (this.introT += dt);
+    const beam = Math.min(1.6, Math.max(0, (t - T_BEAD0) / (T_BEAD1 - T_BEAD0)));
+    this.uBeam.value = beam;
+
+    // 当前灯珠的位置：树局部空间给针叶/灯串，绕 Y 转一圈后给雪花和远景
+    bulbAt(Math.min(1, beam), this.spotLocal);
+    this.uSpot.value.copy(this.spotLocal);
+    const c = Math.cos(this.yaw);
+    const s = Math.sin(this.yaw);
+    this.uSpotW.value.set(
+      this.spotLocal.x * c + this.spotLocal.z * s,
+      this.spotLocal.y + this.world.position.y,
+      -this.spotLocal.x * s + this.spotLocal.z * c,
+    );
+    this.uSpotI.value = smooth(T_BEAD0, T_BEAD0 + 0.25, t) * (1 - smooth(T_BEAD1, T_BEAD1 + 0.7, t));
+
+    // 星冠点亮、停一拍、炸开；闪光退掉后再回来
+    let star = smooth(T_STAR, T_STAR + 0.35, t);
+    if (t >= T_BURST) {
+      const d = t - T_BURST;
+      star = Math.max(1 - Math.min(1, d / 0.08), smooth(0.75, 1.2, d));
+    }
+    this.uStarI.value = star;
+    this.uBurstT.value = t >= T_BURST ? t - T_BURST : 99;
+
+    const fd = t - T_BURST;
+    this.uFlash.value = fd <= 0 ? 0 : Math.min(1, fd / 0.07) * 3.0 * Math.exp(-fd * 3.6);
+    this.uReveal.value = smooth(T_BURST + 0.1, T_BURST + 0.95, t);
+    this.spinGate = smooth(T_BURST + 0.3, T_BURST + 1.15, t);
+
+    if (t >= T_END) {
+      this.introOn = false;
+      this.uBeam.value = 1.6;
+      this.uSpotI.value = 0;
+      this.uReveal.value = 1;
+      this.uStarI.value = 1;
+      this.uBurstT.value = 99;
+      this.uFlash.value = 0;
+      this.spinGate = 1;
+    }
   }
 
   dispose(): void {
@@ -773,6 +1061,7 @@ export const christmasTree: ParticleScene = {
     subtitle: '暗夜荧光 · 灯串与飘雪',
     accent: '#5fe3a1',
     hint: '按住拖动可以旋转 · 移动鼠标画面会跟着动',
+    intro: T_END - 0.5,
   },
   create: (q) => new TreeInstance(q),
 };
