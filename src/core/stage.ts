@@ -377,8 +377,9 @@ export class Stage {
         this.renderer.setRenderTarget(null);
         u.tGlow1.value = g.g1;
         u.tGlow2.value = g.g2 ?? this.dummy;
-        u.uI1.value = levels === 2 ? 0.5 : 0.45;
-        u.uI2.value = levels === 2 ? 0.22 : 0;
+        // 增益压住：宽范围的二级辉光一旦给多，清晰的本体就会被自己的模糊像盖住
+        u.uI1.value = levels === 2 ? 0.32 : 0.38;
+        u.uI2.value = levels === 2 ? 0.11 : 0;
       }
       u.uAlpha.value = s.alpha;
       u.uRadius.value = s.radius * this.dpr;

@@ -52,8 +52,9 @@ export interface BloomConfig {
 }
 
 // 阈值要高于针叶本底亮度，只让灯串、星冠这类真亮点发光；
-// 阈值压太低会让整片树冠都进辉光，画面就糊成一层奶雾。
-export const DEFAULT_BLOOM: BloomConfig = { threshold: 0.55, knee: 0.35, stretch: 1.6 };
+// 阈值压太低（连同 knee 把 0.2 以上的像素都收进来）会让整片树冠都进辉光，
+// 画面就糊成一层奶雾。knee 也保持小，柔边只留给刚过阈值的亮点。
+export const DEFAULT_BLOOM: BloomConfig = { threshold: 1.0, knee: 0.28, stretch: 1.45 };
 
 export interface Glow {
   g1: THREE.Texture;
