@@ -31,6 +31,10 @@ const T_BURST = 4.6;
 const T_END = 6.0;
 /** 星冠在世界空间的高度，炸开的球面波从这里向外推 */
 const STAR_Y = TIP_Y + 0.46;
+/** 星爆之后实体星只留一点核：轮廓交给散开的粒子星辉，但完全撤掉星冠会没有重心 */
+const STAR_CORE = 0.07;
+/** 炸开前实体星比满尺寸收一档 */
+const STAR_PRE = 0.86;
 
 /** 高度比例 u(0 尖 → 1 底) 处的树表半径，含分层裙摆 */
 function surfaceRadius(u: number): number {
@@ -250,7 +254,8 @@ const PLANE_V = /* glsl */ `
   }
 `;
 
-// 星冠实体：用五角星 SDF 画出凝实的暖白星体，碎点只做表面上的闪烁
+// 星冠实体：用五角星 SDF 画出凝实的星体。炸开前它是主角，所以要读得出黄色，
+// 炸开后只剩一点核，颜色再暖也不会盖过散开的粒子星辉。
 const STAR_F = /* glsl */ `
   precision highp float;
   uniform float uGain;
@@ -275,8 +280,8 @@ const STAR_F = /* glsl */ `
     float body = smoothstep(0.05, -0.03, d);
     float halo = exp(-max(d, 0.0) * 5.0) * (1.0 - body);
     float aura = exp(-dot(q, q) * 1.8) * 0.28;
-    vec3 col = vec3(1.0, 0.94, 0.80) * (body * 1.15 + halo * 0.45)
-             + vec3(1.0, 0.88, 0.68) * aura;
+    vec3 col = vec3(1.0, 0.79, 0.30) * (body * 1.15 + halo * 0.45)
+             + vec3(1.0, 0.71, 0.26) * aura;
     float a = clamp(body + halo * 0.4 + aura, 0.0, 1.0);
     gl_FragColor = vec4(col * uGain, a);
   }
@@ -724,6 +729,7 @@ class TreeInstance implements SceneInstance {
   private uLit = { value: 1 };
   private uWave = { value: 99 };
   private uStarI = { value: 1 };
+  private uSolid = { value: STAR_CORE };
   private uBurstT = { value: 99 };
   private uFlash = { value: 0 };
   private uBulbBoost = { value: 2 };
@@ -759,12 +765,15 @@ class TreeInstance implements SceneInstance {
     this.frame = thumb ? 0.94 : 1;
     // 缩略图和「减少动效」不放出场仪式，直接是稳定态
     this.introOn = !thumb && !reducedMotion;
+    // 缩略图只有几百像素宽，纯粒子星辉读不出五角星，那里给实体核留强一档
+    if (!this.introOn) this.uSolid.value = thumb ? 0.22 : STAR_CORE;
     if (this.introOn) {
       this.uBeam.value = 0;
       this.uReveal.value = 0;
       this.uLit.value = 0;
       this.uWave.value = -6;
       this.uStarI.value = 0;
+      this.uSolid.value = 0;
       this.uSpotI.value = 0;
       this.spinGate = 0;
     }
@@ -824,7 +833,7 @@ class TreeInstance implements SceneInstance {
     /* 星冠实体（SDF 五角星）与星爆局部光晕 */
     const starGeo = new THREE.PlaneGeometry(2.1, 2.1);
     const starBodyMat = new THREE.ShaderMaterial({
-      uniforms: { uGain: this.uStarI },
+      uniforms: { uGain: this.uSolid },
       vertexShader: PLANE_V,
       fragmentShader: STAR_F,
       transparent: true,
@@ -1159,8 +1168,11 @@ class TreeInstance implements SceneInstance {
     const g = smooth(T_STAR, T_STAR + 0.5, this.introT);
     const spring = 1 + 1.9 * Math.pow(g - 1, 3) + 0.9 * Math.pow(g - 1, 2);
     const grow = this.introOn ? Math.max(0, spring) : 1;
-    this.star.scale.setScalar(grow * settle);
-    const si = smooth(T_STAR, T_STAR + 0.45, this.introT);
+    // 炸开前收一档，星爆把星冠推放到满尺寸
+    const expand = this.introOn ? STAR_PRE + (1 - STAR_PRE) * smooth(T_BURST, T_BURST + 0.32, this.introT) : 1;
+    this.star.scale.setScalar(grow * expand * settle);
+    // 粒子星辉的过冲闪光挪到接手那一刻，凝实阶段它本来就该压着
+    const si = smooth(T_BURST, T_BURST + 0.5, this.introT);
     this.starMat.uniforms.uBoost.value = 1.75 * (1 + 1.4 * Math.sin(Math.PI * si));
   }
 
@@ -1186,13 +1198,12 @@ class TreeInstance implements SceneInstance {
     this.spotNdc.copy(this.uSpotW.value).project(this.camera);
     this.uSpotUv.value.set(this.spotNdc.x * 0.5 + 0.5, this.spotNdc.y * 0.5 + 0.5);
 
-    // 星冠点亮、停一拍、炸开；闪光退掉后再回来
-    let star = smooth(T_STAR, T_STAR + 0.4, t);
-    if (t >= T_BURST) {
-      const d = t - T_BURST;
-      star = Math.max(1 - Math.min(1, d / 0.09), smooth(0.75, 1.25, d));
-    }
-    this.uStarI.value = star;
+    // 星冠：凝实阶段只留那颗黄色实体星（粒子只给一点边），星爆时实体塌成一点核，
+    // 轮廓交给散开的粒子星辉接手
+    const cond = smooth(T_STAR, T_STAR + 0.4, t);
+    const hand = smooth(T_BURST, T_BURST + 0.16, t);
+    this.uSolid.value = cond * (1 - hand) + STAR_CORE * hand;
+    this.uStarI.value = Math.max(cond * 0.1, smooth(T_BURST + 0.02, T_BURST + 0.36, t));
     this.uBurstT.value = t >= T_BURST ? t - T_BURST : 99;
 
     const fd = t - T_BURST;
@@ -1211,6 +1222,7 @@ class TreeInstance implements SceneInstance {
       this.uWave.value = 99;
       this.uReveal.value = 1;
       this.uStarI.value = 1;
+      this.uSolid.value = STAR_CORE;
       this.uBurstT.value = 99;
       this.uFlash.value = 0;
       this.spinGate = 1;
