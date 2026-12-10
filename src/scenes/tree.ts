@@ -119,7 +119,7 @@ const SPARK_V = /* glsl */ `
     gl_Position = projectionMatrix * mv;
 
     vColor = aColor * (1.0 - aTwinkle * 0.45 + aTwinkle * 0.9 * tw) * uGain * darkF
-           + vec3(1.0, 0.80, 0.50) * hot * 0.55;
+           + vec3(1.0, 0.90, 0.76) * hot * 0.6;
     // 按相对相机的距离衰减。用绝对距离的话整棵树会一起变暗，看着就发闷
     vFade = clamp(1.0 - (dist - uRef) * 0.085, 0.6, 1.12);
   }
@@ -227,7 +227,7 @@ const BURST_F = /* glsl */ `
     float r = dot(d, d);
     if (r > 0.25) discard;
     float a = pow(1.0 - r * 4.0, 3.0) * vA;
-    gl_FragColor = vec4(vec3(1.0, 0.9, 0.68) * a, a);
+    gl_FragColor = vec4(vec3(1.0, 0.94, 0.84) * a, a);
   }
 `;
 
@@ -274,7 +274,7 @@ const STAR_F = /* glsl */ `
     float halo = exp(-max(d, 0.0) * 5.0) * (1.0 - body);
     float aura = exp(-dot(q, q) * 1.8) * 0.28;
     vec3 col = vec3(1.0, 0.94, 0.80) * (body * 1.15 + halo * 0.45)
-             + vec3(1.0, 0.80, 0.45) * aura;
+             + vec3(1.0, 0.88, 0.68) * aura;
     float a = clamp(body + halo * 0.4 + aura, 0.0, 1.0);
     gl_FragColor = vec4(col * uGain, a);
   }
@@ -292,7 +292,7 @@ const STARFLASH_F = /* glsl */ `
     float r = length(q) / mix(0.12, 1.0, e);
     float core = exp(-r * r * 5.0);
     float a = core * (1.0 - k) * (1.0 - k) * 0.9;
-    gl_FragColor = vec4(vec3(1.0, 0.86, 0.62) * a, a);
+    gl_FragColor = vec4(vec3(1.0, 0.92, 0.80) * a, a);
   }
 `;
 const SNOW_V = /* glsl */ `
@@ -320,7 +320,7 @@ const SNOW_V = /* glsl */ `
 
     vec4 mv = modelViewMatrix * vec4(p, 1.0);
     float dist = -mv.z;
-    gl_PointSize = min(aSize * (1.0 + 0.25 * uLit) * uProj / max(dist, 0.3), 150.0);
+    gl_PointSize = min(aSize * (1.0 + 0.3 * uLit) * uProj / max(dist, 0.3), 150.0);
     gl_Position = projectionMatrix * mv;
 
     float edge = smoothstep(0.0, 1.8, fall) * (1.0 - smoothstep(uFall - 2.6, uFall, fall));
@@ -332,8 +332,8 @@ const SNOW_V = /* glsl */ `
     float core = exp(-d2 * 3.4) * uSpotI;
     float halo = exp(-d2 * 0.6) * uSpotI;
     float rev = 1.0 - smoothstep(uWave, uWave + 7.0, distance(p, vec3(0.0, STAR_Y, 0.0)));
-    float amb = uLit * 0.14;
-    vA = edge * near * clamp(1.0 - (dist - 8.0) / 26.0, 0.25, 1.0) * (amb + rev * uReveal * 0.95 + core * 2.6 + halo * 0.7);
+    float amb = uLit * 0.26;
+    vA = edge * near * clamp(1.0 - (dist - 8.0) / 26.0, 0.25, 1.0) * (amb + rev * uReveal * 0.95 + core * 2.6 + halo * 1.0);
     vWarm = clamp(core * 1.6 + halo * 0.3, 0.0, 1.0);
     vSoft = aSeed.z;
   }
@@ -376,7 +376,7 @@ const PAL = {
   amber: new THREE.Color('#ff9a3c'),
   ice: new THREE.Color('#d6f2ff'),
 };
-const BULBS = ['#fff4d2', '#ffd27a', '#ff6b7a', '#7fd6ff', '#c8ff9e'].map((h) => new THREE.Color(h));
+const BULBS = ['#fff6e2', '#ffe0a8', '#ff6b7a', '#7fd6ff', '#c8ff9e'].map((h) => new THREE.Color(h));
 
 function buildCanopy(n: number): THREE.BufferGeometry {
   const a = attrs(n);
@@ -660,7 +660,7 @@ function buildBulbs(n: number): THREE.BufferGeometry {
     pos[i * 3] = v.x;
     pos[i * 3 + 1] = v.y;
     pos[i * 3 + 2] = v.z;
-    c.copy(i % 7 === 3 ? BULBS[2 + Math.floor(rnd() * 3)] : BULBS[Math.floor(rnd() * 2)]);
+    c.copy(i % 5 === 2 ? BULBS[2 + Math.floor(rnd() * 3)] : BULBS[Math.floor(rnd() * 2)]);
     col[i * 3] = c.r;
     col[i * 3 + 1] = c.g;
     col[i * 3 + 2] = c.b;
@@ -935,7 +935,7 @@ class TreeInstance implements SceneInstance {
           float core = smoothstep(0.5, 0.1, r);
           float ring = smoothstep(0.5, 0.38, r) * smoothstep(0.2, 0.42, r) * vSoft * 0.6;
           float a = (core * 0.88 + ring) * vA;
-          vec3 col = mix(uTint, vec3(1.0, 0.83, 0.55), vWarm);
+          vec3 col = mix(uTint, vec3(1.0, 0.92, 0.82), vWarm);
           gl_FragColor = vec4(col * a, a);
         }
       `,
@@ -1074,8 +1074,8 @@ class TreeInstance implements SceneInstance {
           }
           // 灯珠把紧挨着它的那一小片夜空照亮，范围要收住，否则整屏像起雾
           vec2 sg = (uv - uSpotUv) * vec2(uRes.x / max(uRes.y, 1.0), 1.0);
-          float pool = exp(-dot(sg, sg) * 16.0);
-          gl_FragColor = vec4(c * uReveal + vec3(0.055, 0.038, 0.019) * pool * uSpotI, 1.0);
+          float pool = exp(-dot(sg, sg) * 26.0);
+          gl_FragColor = vec4(c * uReveal + vec3(0.075, 0.063, 0.047) * pool * uSpotI, 1.0);
         }
       `,
       depthTest: false,
