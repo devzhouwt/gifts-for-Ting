@@ -31,8 +31,8 @@ const T_BURST = 4.6;
 const T_END = 6.0;
 /** 星冠在世界空间的高度，炸开的球面波从这里向外推 */
 const STAR_Y = TIP_Y + 0.46;
-/** 炸开前实体星比满尺寸收一档；炸开后实体完全退场，星冠只剩散开的粒子星辉 */
-const STAR_PRE = 0.86;
+/** 实体星比满尺寸收两档：出场时它是颗小小的星核，星爆才把星冠推放到满尺寸 */
+const STAR_PRE = 0.62;
 
 /** 高度比例 u(0 尖 → 1 底) 处的树表半径，含分层裙摆 */
 function surfaceRadius(u: number): number {
@@ -252,11 +252,12 @@ const PLANE_V = /* glsl */ `
   }
 `;
 
-// 星冠实体：只在炸开前出现，所以可以做得圆一点、憨一点。
+// 星冠实体：从出场第一帧就挂在树顶，灯珠爬到顶端才被点亮，星爆后交给粒子星辉。
 // 尖角五角星 SDF 和一个小圆盘做平滑并集，星尖和星凹都被抹圆，边缘也给宽一档柔化。
 const STAR_F = /* glsl */ `
   precision highp float;
   uniform float uGain;
+  uniform float uIgnite;
   varying vec2 vUv;
   float sdStar5(vec2 p, float r, float rf) {
     const vec2 k1 = vec2(0.809016994375, -0.587785252292);
@@ -276,15 +277,18 @@ const STAR_F = /* glsl */ `
   }
   void main() {
     vec2 q = vUv * 2.0 - 1.0;
-    // 让一个星尖朝右，和粒子画出来的五角星对齐
-    q = vec2(q.y, -q.x) * 1.34;
+    // 粒子五角星的第一个星尖在局部 +X，这里把 SDF 的尖也对到 +X，两者同向才接得上
+    q = vec2(-q.y, q.x) * 1.34;
     float d = smin(sdStar5(q, 1.0, 0.58), length(q) - 0.42, 0.26);
     float body = smoothstep(0.06, -0.05, d);
-    float halo = exp(-max(d, 0.0) * 5.0) * (1.0 - body);
-    float aura = exp(-dot(q, q) * 1.8) * 0.28;
-    vec3 col = vec3(1.0, 0.79, 0.30) * (body * 1.15 + halo * 0.45)
+    // 未点亮时只留一层很薄的贴身暗边，点亮后光晕才铺开
+    float halo = exp(-max(d, 0.0) * mix(9.0, 5.0, uIgnite)) * (1.0 - body);
+    float aura = exp(-dot(q, q) * 1.8) * 0.28 * uIgnite;
+    vec3 tint = mix(vec3(0.30, 0.44, 0.42), vec3(1.0, 0.79, 0.30), uIgnite);
+    float amp = mix(0.022, 1.15, uIgnite);
+    vec3 col = tint * (body * amp + halo * 0.45 * uIgnite)
              + vec3(1.0, 0.71, 0.26) * aura;
-    float a = clamp(body + halo * 0.4 + aura, 0.0, 1.0);
+    float a = clamp(body + (halo * 0.4 + aura) * uIgnite, 0.0, 1.0);
     gl_FragColor = vec4(col * uGain, a);
   }
 `;
@@ -732,6 +736,7 @@ class TreeInstance implements SceneInstance {
   private uWave = { value: 99 };
   private uStarI = { value: 1 };
   private uSolid = { value: 0 };
+  private uIgnite = { value: 0 };
   private starBoost = 1.75;
   private uBurstT = { value: 99 };
   private uFlash = { value: 0 };
@@ -776,7 +781,8 @@ class TreeInstance implements SceneInstance {
       this.uLit.value = 0;
       this.uWave.value = -6;
       this.uStarI.value = 0;
-      this.uSolid.value = 0;
+      this.uSolid.value = 1;
+      this.uIgnite.value = 0;
       this.uSpotI.value = 0;
       this.spinGate = 0;
     }
@@ -836,7 +842,7 @@ class TreeInstance implements SceneInstance {
     /* 星冠实体（SDF 五角星）与星爆局部光晕 */
     const starGeo = new THREE.PlaneGeometry(2.1, 2.1);
     const starBodyMat = new THREE.ShaderMaterial({
-      uniforms: { uGain: this.uSolid },
+      uniforms: { uGain: this.uSolid, uIgnite: this.uIgnite },
       vertexShader: PLANE_V,
       fragmentShader: STAR_F,
       transparent: true,
@@ -1167,11 +1173,11 @@ class TreeInstance implements SceneInstance {
     this.star.rotateZ(Math.PI / 2 + Math.sin(this.t * 0.45) * 0.09);
 
     const settle = 1 + Math.sin(this.t * 1.15) * 0.06;
-    // 凝实：略微过冲后定住
+    // 星核本来就挂着，被点亮时只微微胀一下，尺寸差留给星爆去补
     const g = smooth(T_STAR, T_STAR + 0.5, this.introT);
     const spring = 1 + 1.9 * Math.pow(g - 1, 3) + 0.9 * Math.pow(g - 1, 2);
-    const grow = this.introOn ? Math.max(0, spring) : 1;
-    // 炸开前收一档，星爆把星冠推放到满尺寸
+    const grow = this.introOn ? 0.94 + 0.06 * spring : 1;
+    // 星核比满尺寸收两档，星爆把整个星冠推放到满尺寸
     const expand = this.introOn ? STAR_PRE + (1 - STAR_PRE) * smooth(T_BURST, T_BURST + 0.32, this.introT) : 1;
     this.star.scale.setScalar(grow * expand * settle);
     // 粒子星辉的过冲闪光挪到接手那一刻，凝实阶段它本来就该压着
@@ -1201,10 +1207,10 @@ class TreeInstance implements SceneInstance {
     this.spotNdc.copy(this.uSpotW.value).project(this.camera);
     this.uSpotUv.value.set(this.spotNdc.x * 0.5 + 0.5, this.spotNdc.y * 0.5 + 0.5);
 
-    // 星冠：凝实阶段只有那颗黄色实体星，粒子完全不出现；
-    // 实体在星爆后 0.12s 内退干净，粒子从那之后才接上，两者不交叠
-    const cond = smooth(T_STAR, T_STAR + 0.4, t);
-    this.uSolid.value = cond * (1 - smooth(T_BURST, T_BURST + 0.12, t));
+    // 星冠：实体星核从出场第一帧就挂在树顶，只是暗着；灯珠爬到顶端才被点亮。
+    // 星爆后实体在 0.12s 内退干净，粒子从那之后才接上，两者不交叠
+    this.uIgnite.value = smooth(T_STAR, T_STAR + 0.45, t);
+    this.uSolid.value = 1 - smooth(T_BURST, T_BURST + 0.12, t);
     this.uStarI.value = smooth(T_BURST + 0.12, T_BURST + 0.46, t);
     this.uBurstT.value = t >= T_BURST ? t - T_BURST : 99;
 
@@ -1225,6 +1231,7 @@ class TreeInstance implements SceneInstance {
       this.uReveal.value = 1;
       this.uStarI.value = 1;
       this.uSolid.value = 0;
+      this.uIgnite.value = 1;
       this.uBurstT.value = 99;
       this.uFlash.value = 0;
       this.spinGate = 1;
