@@ -1,3 +1,4 @@
+// 圣诞树 01：已验收的效果备份，渲染参数不再改动，调参请改 tree2.ts。
 import * as THREE from 'three';
 import { motionOf, reducedMotion, type Quality } from '../core/quality';
 import type { FrameCtx, ParticleScene, SceneInstance } from './types';
@@ -1224,7 +1225,7 @@ class TreeInstance implements SceneInstance {
 export const christmasTree: ParticleScene = {
   meta: {
     id: 'tree',
-    title: '圣诞树 · 原版',
+    title: '圣诞树 01',
     subtitle: '暗夜荧光 · 灯串与飘雪',
     accent: '#5fe3a1',
     hint: '按住拖动可以旋转 · 移动鼠标画面会跟着动',

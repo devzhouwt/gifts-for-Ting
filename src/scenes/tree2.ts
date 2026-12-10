@@ -1,4 +1,5 @@
-// tree.ts 的完整副本，后续的效果调整都改这里；tree.ts 保留为当前版本的备份。
+// tree.ts（圣诞树 01）的完整副本，后续的效果调整都改这里。
+// 编号约定：每验收一版就复制成新文件递增编号，旧文件冻结不再改动。
 import * as THREE from 'three';
 import { motionOf, reducedMotion, type Quality } from '../core/quality';
 import type { FrameCtx, ParticleScene, SceneInstance } from './types';
@@ -1225,7 +1226,7 @@ class TreeInstance implements SceneInstance {
 export const christmasTree2: ParticleScene = {
   meta: {
     id: 'tree2',
-    title: '圣诞树',
+    title: '圣诞树 02',
     subtitle: '暗夜荧光 · 灯串与飘雪',
     accent: '#5fe3a1',
     hint: '按住拖动可以旋转 · 移动鼠标画面会跟着动',

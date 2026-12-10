@@ -38,8 +38,8 @@ src/
     quality.ts   质量档位（粒子数、辉光、内部分辨率、动画速度）
   scenes/
     types.ts     ParticleScene 接口 —— 新增图案只要实现它
-    tree.ts      圣诞树（tree2 复制出来时的备份，不再改动）
-    tree2.ts     圣诞树（当前在调的版本）
+    tree.ts      圣诞树 01（已验收的效果备份，渲染参数不再改动）
+    tree2.ts     圣诞树 02（当前在调的版本）
     index.ts     注册表
   ui/
     gallery.ts   卡片 DOM、IntersectionObserver 可见性、rect 同步
@@ -65,6 +65,10 @@ export interface ParticleScene {
 卡片、路由、转场、按需渲染（滚出视口就停）都会自动接上，不用改 UI 层代码。
 
 3. 记得在 `dispose()` 里释放自己创建的 geometry / material / texture。
+
+## 效果版本备份
+
+动效调参容易连带改味，所以已验收的效果用**复制模块文件**的方式冻结保留：`cp src/scenes/tree2.ts src/scenes/tree3.ts`，把 `meta.id` 和 `meta.title` 的编号一起递增（`tree3` / `圣诞树 03`），旧文件从此不再动渲染参数，所有调整只落在最新一份上。`REGISTRY` 按编号升序排列，首页从左到右就是版本时间线。
 
 ## 质量档位
 
