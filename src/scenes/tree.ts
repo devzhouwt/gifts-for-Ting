@@ -320,21 +320,21 @@ const SNOW_V = /* glsl */ `
 
     vec4 mv = modelViewMatrix * vec4(p, 1.0);
     float dist = -mv.z;
-    gl_PointSize = min(aSize * (1.0 + 0.5 * uLit) * uProj / max(dist, 0.3), 150.0);
+    gl_PointSize = min(aSize * (1.0 + 0.25 * uLit) * uProj / max(dist, 0.3), 150.0);
     gl_Position = projectionMatrix * mv;
 
     float edge = smoothstep(0.0, 1.8, fall) * (1.0 - smoothstep(uFall - 2.6, uFall, fall));
     float near = 1.0 - smoothstep(-1.6, 0.4, mv.z);
-    // 雪一直在下：点灯阶段有一层很淡的底光能看见飘雪，灯珠周围一大圈被照得更亮更暖，
+    // 雪一直在下：点灯阶段有一层很淡的底光能看见飘雪，灯珠附近一小圈被照得更亮更暖，
     // 星爆的波前推过来才整体亮起
     vec3 ds = p - uSpotW;
     float d2 = dot(ds, ds);
     float core = exp(-d2 * 3.4) * uSpotI;
-    float halo = exp(-d2 * 0.11) * uSpotI;
+    float halo = exp(-d2 * 0.6) * uSpotI;
     float rev = 1.0 - smoothstep(uWave, uWave + 7.0, distance(p, vec3(0.0, STAR_Y, 0.0)));
-    float amb = uLit * 0.2;
-    vA = edge * near * clamp(1.0 - (dist - 8.0) / 26.0, 0.25, 1.0) * (amb + rev * uReveal * 0.95 + core * 2.6 + halo * 1.15);
-    vWarm = clamp(core * 1.6 + halo * 0.4, 0.0, 1.0);
+    float amb = uLit * 0.14;
+    vA = edge * near * clamp(1.0 - (dist - 8.0) / 26.0, 0.25, 1.0) * (amb + rev * uReveal * 0.95 + core * 2.6 + halo * 0.7);
+    vWarm = clamp(core * 1.6 + halo * 0.3, 0.0, 1.0);
     vSoft = aSeed.z;
   }
 `;
@@ -1072,10 +1072,10 @@ class TreeInstance implements SceneInstance {
             float sp = exp(-dot(f, f) * 44.0) * (0.22 + 0.85 * tw);
             c += vec3(0.62, 0.76, 1.0) * sp * (0.35 + 0.65 * smoothstep(0.15, 0.9, uv.y));
           }
-          // 灯珠把附近那一片夜空也照亮，点灯阶段就能看到飘雪的背景
+          // 灯珠把紧挨着它的那一小片夜空照亮，范围要收住，否则整屏像起雾
           vec2 sg = (uv - uSpotUv) * vec2(uRes.x / max(uRes.y, 1.0), 1.0);
-          float pool = exp(-dot(sg, sg) * 7.0);
-          gl_FragColor = vec4(c * uReveal + vec3(0.042, 0.033, 0.021) * pool * uSpotI, 1.0);
+          float pool = exp(-dot(sg, sg) * 16.0);
+          gl_FragColor = vec4(c * uReveal + vec3(0.055, 0.038, 0.019) * pool * uSpotI, 1.0);
         }
       `,
       depthTest: false,
