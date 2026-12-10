@@ -27,6 +27,7 @@ export class Gallery {
     const head = document.createElement('header');
     head.className = 'masthead';
     head.innerHTML = /* html */ `
+      <p class="eyebrow">PARTICLE GALLERY</p>
       <h1>婷婷的礼物合集</h1>
     `;
     root.appendChild(head);

@@ -78,6 +78,13 @@ body {
 .masthead {
   margin-bottom: clamp(26px, 4vw, 44px);
 }
+.eyebrow {
+  margin: 0 0 10px;
+  font-size: 11px;
+  letter-spacing: 0.24em;
+  color: var(--muted);
+  text-transform: uppercase;
+}
 .masthead h1 {
   margin: 0;
   font-size: clamp(30px, 5.2vw, 48px);
