@@ -31,9 +31,7 @@ const T_BURST = 4.6;
 const T_END = 6.0;
 /** 星冠在世界空间的高度，炸开的球面波从这里向外推 */
 const STAR_Y = TIP_Y + 0.46;
-/** 星爆之后实体星只留一点核：轮廓交给散开的粒子星辉，但完全撤掉星冠会没有重心 */
-const STAR_CORE = 0.07;
-/** 炸开前实体星比满尺寸收一档 */
+/** 炸开前实体星比满尺寸收一档；炸开后实体完全退场，星冠只剩散开的粒子星辉 */
 const STAR_PRE = 0.86;
 
 /** 高度比例 u(0 尖 → 1 底) 处的树表半径，含分层裙摆 */
@@ -254,8 +252,8 @@ const PLANE_V = /* glsl */ `
   }
 `;
 
-// 星冠实体：用五角星 SDF 画出凝实的星体。炸开前它是主角，所以要读得出黄色，
-// 炸开后只剩一点核，颜色再暖也不会盖过散开的粒子星辉。
+// 星冠实体：只在炸开前出现，所以可以做得圆一点、憨一点。
+// 尖角五角星 SDF 和一个小圆盘做平滑并集，星尖和星凹都被抹圆，边缘也给宽一档柔化。
 const STAR_F = /* glsl */ `
   precision highp float;
   uniform float uGain;
@@ -272,12 +270,16 @@ const STAR_F = /* glsl */ `
     float h = clamp(dot(p, ba) / dot(ba, ba), 0.0, r);
     return length(p - ba * h) * sign(p.y * ba.x - p.x * ba.y);
   }
+  float smin(float a, float b, float k) {
+    float h = clamp(0.5 + 0.5 * (b - a) / k, 0.0, 1.0);
+    return mix(b, a, h) - k * h * (1.0 - h);
+  }
   void main() {
     vec2 q = vUv * 2.0 - 1.0;
     // 让一个星尖朝右，和粒子画出来的五角星对齐
     q = vec2(q.y, -q.x) * 1.34;
-    float d = sdStar5(q, 1.0, 0.45);
-    float body = smoothstep(0.05, -0.03, d);
+    float d = smin(sdStar5(q, 1.0, 0.58), length(q) - 0.42, 0.26);
+    float body = smoothstep(0.06, -0.05, d);
     float halo = exp(-max(d, 0.0) * 5.0) * (1.0 - body);
     float aura = exp(-dot(q, q) * 1.8) * 0.28;
     vec3 col = vec3(1.0, 0.79, 0.30) * (body * 1.15 + halo * 0.45)
@@ -494,7 +496,7 @@ function buildTrunk(n: number): THREE.BufferGeometry {
   return sparkGeometry(a);
 }
 
-function buildStar(n: number): THREE.BufferGeometry {
+function buildStar(n: number, sizeMul: number): THREE.BufferGeometry {
   const a = attrs(n);
   const warm = new THREE.Color('#fff3cf');
   const gold = new THREE.Color('#ffc45e');
@@ -548,7 +550,7 @@ function buildStar(n: number): THREE.BufferGeometry {
     a.col[i * 3] = c.r * b;
     a.col[i * 3 + 1] = c.g * b;
     a.col[i * 3 + 2] = c.b * b;
-    a.siz[i] = size;
+    a.siz[i] = size * sizeMul;
     a.pha[i] = rnd();
     a.twk[i] = range(0.25, 0.6);
   }
@@ -729,7 +731,8 @@ class TreeInstance implements SceneInstance {
   private uLit = { value: 1 };
   private uWave = { value: 99 };
   private uStarI = { value: 1 };
-  private uSolid = { value: STAR_CORE };
+  private uSolid = { value: 0 };
+  private starBoost = 1.75;
   private uBurstT = { value: 99 };
   private uFlash = { value: 0 };
   private uBulbBoost = { value: 2 };
@@ -765,8 +768,8 @@ class TreeInstance implements SceneInstance {
     this.frame = thumb ? 0.94 : 1;
     // 缩略图和「减少动效」不放出场仪式，直接是稳定态
     this.introOn = !thumb && !reducedMotion;
-    // 缩略图只有几百像素宽，纯粒子星辉读不出五角星，那里给实体核留强一档
-    if (!this.introOn) this.uSolid.value = thumb ? 0.22 : STAR_CORE;
+    // 缩略图只有几百像素宽，粒子星辉在那里要加亮一档、放大一点才读得出五角星
+    this.starBoost = thumb ? 2.8 : 1.75;
     if (this.introOn) {
       this.uBeam.value = 0;
       this.uReveal.value = 0;
@@ -825,8 +828,8 @@ class TreeInstance implements SceneInstance {
     add(buildCanopy(Math.max(900, Math.round(26000 * s))), spark(1, 1), this.spin);
     add(buildGarland(Math.max(120, Math.round(1250 * Math.min(1, s * 2.2)))), spark(1.6, 1), this.spin);
     add(buildTrunk(Math.max(60, Math.round(420 * s))), spark(1, 1), this.spin);
-    this.starMat = spark(1.75, 0, this.uStarI);
-    add(buildStar(thumb ? 300 : 540), this.starMat, this.star);
+    this.starMat = spark(this.starBoost, 0, this.uStarI);
+    add(buildStar(thumb ? 300 : 540, thumb ? 1.7 : 1), this.starMat, this.star);
     this.star.position.set(0, TIP_Y + 0.46, 0);
     this.scene.add(this.star);
 
@@ -1173,7 +1176,7 @@ class TreeInstance implements SceneInstance {
     this.star.scale.setScalar(grow * expand * settle);
     // 粒子星辉的过冲闪光挪到接手那一刻，凝实阶段它本来就该压着
     const si = smooth(T_BURST, T_BURST + 0.5, this.introT);
-    this.starMat.uniforms.uBoost.value = 1.75 * (1 + 1.4 * Math.sin(Math.PI * si));
+    this.starMat.uniforms.uBoost.value = this.starBoost * (1 + 1.4 * Math.sin(Math.PI * si));
   }
 
   private pumpIntro(dt: number): void {
@@ -1198,12 +1201,11 @@ class TreeInstance implements SceneInstance {
     this.spotNdc.copy(this.uSpotW.value).project(this.camera);
     this.uSpotUv.value.set(this.spotNdc.x * 0.5 + 0.5, this.spotNdc.y * 0.5 + 0.5);
 
-    // 星冠：凝实阶段只留那颗黄色实体星（粒子只给一点边），星爆时实体塌成一点核，
-    // 轮廓交给散开的粒子星辉接手
+    // 星冠：凝实阶段只有那颗黄色实体星，粒子完全不出现；
+    // 实体在星爆后 0.12s 内退干净，粒子从那之后才接上，两者不交叠
     const cond = smooth(T_STAR, T_STAR + 0.4, t);
-    const hand = smooth(T_BURST, T_BURST + 0.16, t);
-    this.uSolid.value = cond * (1 - hand) + STAR_CORE * hand;
-    this.uStarI.value = Math.max(cond * 0.1, smooth(T_BURST + 0.02, T_BURST + 0.36, t));
+    this.uSolid.value = cond * (1 - smooth(T_BURST, T_BURST + 0.12, t));
+    this.uStarI.value = smooth(T_BURST + 0.12, T_BURST + 0.46, t);
     this.uBurstT.value = t >= T_BURST ? t - T_BURST : 99;
 
     const fd = t - T_BURST;
@@ -1222,7 +1224,7 @@ class TreeInstance implements SceneInstance {
       this.uWave.value = 99;
       this.uReveal.value = 1;
       this.uStarI.value = 1;
-      this.uSolid.value = STAR_CORE;
+      this.uSolid.value = 0;
       this.uBurstT.value = 99;
       this.uFlash.value = 0;
       this.spinGate = 1;
