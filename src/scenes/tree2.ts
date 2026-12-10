@@ -1119,7 +1119,8 @@ class TreeInstance implements SceneInstance {
       } else {
         this.yaw += this.yawVel * ctx.dt * 3.2;
         this.yawVel *= Math.pow(0.05, ctx.dt);
-        this.yaw += ctx.dt * 0.055 * this.motion * this.spinGate;
+        // 自转和卡片同档，否则从卡片点进全屏会像是停了
+        this.yaw += ctx.dt * 0.125 * this.motion * this.spinGate;
       }
       this.wasDown = inp.down;
 
