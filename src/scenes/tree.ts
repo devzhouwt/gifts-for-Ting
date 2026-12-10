@@ -306,6 +306,7 @@ const SNOW_V = /* glsl */ `
   uniform float uSpotI;
   uniform float uReveal;
   uniform float uWave;
+  uniform float uLit;
   varying float vA;
   varying float vSoft;
   varying float vWarm;
@@ -319,19 +320,21 @@ const SNOW_V = /* glsl */ `
 
     vec4 mv = modelViewMatrix * vec4(p, 1.0);
     float dist = -mv.z;
-    gl_PointSize = min(aSize * uProj / max(dist, 0.3), 150.0);
+    gl_PointSize = min(aSize * (1.0 + 0.5 * uLit) * uProj / max(dist, 0.3), 150.0);
     gl_Position = projectionMatrix * mv;
 
     float edge = smoothstep(0.0, 1.8, fall) * (1.0 - smoothstep(uFall - 2.6, uFall, fall));
     float near = 1.0 - smoothstep(-1.6, 0.4, mv.z);
-    // 点灯阶段只有当前灯珠附近的雪花被照亮，近处更亮更暖；星爆的波前推过来才整体亮起
+    // 雪一直在下：点灯阶段有一层很淡的底光能看见飘雪，灯珠周围一大圈被照得更亮更暖，
+    // 星爆的波前推过来才整体亮起
     vec3 ds = p - uSpotW;
     float d2 = dot(ds, ds);
     float core = exp(-d2 * 3.4) * uSpotI;
-    float halo = exp(-d2 * 0.7) * uSpotI;
+    float halo = exp(-d2 * 0.11) * uSpotI;
     float rev = 1.0 - smoothstep(uWave, uWave + 7.0, distance(p, vec3(0.0, STAR_Y, 0.0)));
-    vA = edge * near * clamp(1.0 - (dist - 8.0) / 26.0, 0.25, 1.0) * (rev * uReveal * 0.95 + core * 2.6 + halo * 0.6);
-    vWarm = clamp(core * 1.6, 0.0, 1.0);
+    float amb = uLit * 0.2;
+    vA = edge * near * clamp(1.0 - (dist - 8.0) / 26.0, 0.25, 1.0) * (amb + rev * uReveal * 0.95 + core * 2.6 + halo * 1.15);
+    vWarm = clamp(core * 1.6 + halo * 0.4, 0.0, 1.0);
     vSoft = aSeed.z;
   }
 `;
@@ -712,6 +715,8 @@ class TreeInstance implements SceneInstance {
   private uBeam = { value: 1.6 };
   private uSpot = { value: new THREE.Vector3() };
   private uSpotW = { value: new THREE.Vector3() };
+  private uSpotUv = { value: new THREE.Vector2(0.5, 0.5) };
+  private spotNdc = new THREE.Vector3();
   private uSpotI = { value: 0 };
   private uReveal = { value: 1 };
   private uLit = { value: 1 };
@@ -913,6 +918,7 @@ class TreeInstance implements SceneInstance {
         uSpotI: this.uSpotI,
         uReveal: this.uReveal,
         uWave: this.uWave,
+        uLit: this.uLit,
         uTint: { value: new THREE.Color('#eaf6ff') },
       },
       vertexShader: SNOW_V,
@@ -1028,13 +1034,21 @@ class TreeInstance implements SceneInstance {
 
     /* 夜空背景：填满整个 slot，保证 RT 不透明 */
     const bgMat = new THREE.ShaderMaterial({
-      uniforms: { uTime: this.uTime, uRes: this.uRes, uReveal: this.uReveal },
+      uniforms: {
+        uTime: this.uTime,
+        uRes: this.uRes,
+        uReveal: this.uReveal,
+        uSpotUv: this.uSpotUv,
+        uSpotI: this.uSpotI,
+      },
       vertexShader: FULLSCREEN_V,
       fragmentShader: /* glsl */ `
         precision highp float;
         uniform float uTime;
         uniform vec2 uRes;
         uniform float uReveal;
+        uniform vec2 uSpotUv;
+        uniform float uSpotI;
         varying vec2 vUv;
         float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
         void main() {
@@ -1058,7 +1072,10 @@ class TreeInstance implements SceneInstance {
             float sp = exp(-dot(f, f) * 44.0) * (0.22 + 0.85 * tw);
             c += vec3(0.62, 0.76, 1.0) * sp * (0.35 + 0.65 * smoothstep(0.15, 0.9, uv.y));
           }
-          gl_FragColor = vec4(c * uReveal, 1.0);
+          // 灯珠把附近那一片夜空也照亮，点灯阶段就能看到飘雪的背景
+          vec2 sg = (uv - uSpotUv) * vec2(uRes.x / max(uRes.y, 1.0), 1.0);
+          float pool = exp(-dot(sg, sg) * 7.0);
+          gl_FragColor = vec4(c * uReveal + vec3(0.042, 0.033, 0.021) * pool * uSpotI, 1.0);
         }
       `,
       depthTest: false,
@@ -1162,6 +1179,9 @@ class TreeInstance implements SceneInstance {
       -this.spotLocal.x * s + this.spotLocal.z * c,
     );
     this.uSpotI.value = smooth(T_BEAD0, T_BEAD0 + 0.3, t) * (1 - smooth(T_BEAD1, T_BEAD1 + 0.8, t));
+    // 灯珠在屏幕上的位置：用它点亮附近那一片夜空，让飘雪有背景可看
+    this.spotNdc.copy(this.uSpotW.value).project(this.camera);
+    this.uSpotUv.value.set(this.spotNdc.x * 0.5 + 0.5, this.spotNdc.y * 0.5 + 0.5);
 
     // 星冠点亮、停一拍、炸开；闪光退掉后再回来
     let star = smooth(T_STAR, T_STAR + 0.4, t);
