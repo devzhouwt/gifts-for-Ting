@@ -20,12 +20,15 @@ const smooth = (a: number, b: number, x: number) => {
   return t * t * (3 - 2 * t);
 };
 
-/* 出场仪式时间轴（秒）：灯珠自下而上 → 星冠点亮 → 星爆 → 全场亮起 */
-const T_BEAD0 = 0.35;
-const T_BEAD1 = 2.9;
-const T_STAR = 2.95;
-const T_BURST = 3.85;
-const T_END = 5.3;
+/* 出场仪式时间轴（秒）：纯黑 → 灯珠自下而上逐颗点亮并照亮附近 → 星冠凝实
+   → 炸开，光以球面波从树顶漫过整棵树和远景 → 全场亮起 */
+const T_BEAD0 = 0.5;
+const T_BEAD1 = 3.7;
+const T_STAR = 3.75;
+const T_BURST = 4.6;
+const T_END = 6.0;
+/** 星冠在世界空间的高度，炸开的球面波从这里向外推 */
+const STAR_Y = TIP_Y + 0.46;
 
 /** 高度比例 u(0 尖 → 1 底) 处的树表半径，含分层裙摆 */
 function surfaceRadius(u: number): number {
@@ -56,12 +59,21 @@ const SPARK_V = /* glsl */ `
   uniform vec3 uSpot;
   uniform float uSpotI;
   uniform float uReveal;
+  uniform float uLit;
+  uniform float uWave;
   uniform float uGain;
   uniform float uDark;
   varying vec3 vColor;
   varying float vFade;
   const float BASE_Y = ${BASE_Y.toFixed(4)};
   const float HEIGHT = ${HEIGHT.toFixed(4)};
+  const float STAR_Y = ${STAR_Y.toFixed(4)};
+  const float MAX_R = ${MAX_R.toFixed(4)};
+
+  // 星爆的球面波：半径越过这个点就点亮它，边缘做柔化
+  float waveAt(vec3 p, float soft) {
+    return 1.0 - smoothstep(uWave, uWave + soft, distance(p, vec3(0.0, STAR_Y, 0.0)));
+  }
   void main() {
     vec3 p = position;
     float upness = clamp((p.y + 3.2) / 6.6, 0.0, 1.0);
@@ -75,9 +87,9 @@ const SPARK_V = /* glsl */ `
     float tw = 0.5 + 0.5 * sin(uTime * (1.4 + aTwinkle * 2.2) + ph);
     float puls = 1.0 + aTwinkle * 0.55 * (tw - 0.5);
 
-    // uDark=1：点灯阶段这棵树是暗的。亮度来自两部分：灯珠扫过留下的余温
-    // （越往身后越暗，并带细碎起伏）和当前灯珠的近场暖光（距离越近越亮、
-    // 精灵越大）；uDark=2：按 uReveal 整体淡入（星空等远景）；uDark=0 自带开关。
+    // uDark=1：点灯阶段整棵树是黑的，亮度全部来自灯串——扫过的高度保持点亮
+    // （灯珠还亮着），刚扫过的一段更亮，当前灯珠附近还有暖色近场光；
+    // uDark=2：随星爆的球面波整体淡入（星空等远景）；uDark=0 自带开关。
     float darkF;
     float hot = 0.0;
     if (uDark < 0.5) {
@@ -86,17 +98,21 @@ const SPARK_V = /* glsl */ `
       float h = clamp((p.y - BASE_Y) / HEIGHT, 0.0, 1.0);
       float behind = uBeam - h;
       float mottle = 0.6 + 0.4 * sin(p.x * 4.3 + p.z * 3.7 + ph * 1.7);
-      // 只有灯珠扫过的高度才带余温，越靠身后越暗
-      float trail = behind > 0.0 ? exp(-behind * 7.0) * mottle : 0.0;
+      // 扫过的区域保持点亮，刚扫过的一段更亮；未扫到的只留一丝轮廓。
+      // 针叶是加性叠加的几万个点，darkF 只要 0.02 就已经很明显，量级要压住。
+      float wake = behind > 0.0 ? 0.45 + 0.55 * exp(-behind * 2.2) : exp(behind * 7.0) * 0.05;
+      // 光主要落在树身附近，飘在外的浮尘只吃近场光
+      float spill = exp(-max(length(p.xz) - (MAX_R * (1.0 - h) + 0.3), 0.0) * 0.85);
       vec3 ds = p - uSpot;
       float d2 = dot(ds, ds);
-      hot = exp(-d2 * 5.0) * uSpotI;
-      float halo = exp(-d2 * 0.9) * uSpotI;
-      float lit = 0.015 * uSpotI + trail * 0.5 + hot * 2.0 + halo * 0.55;
-      darkF = mix(lit, 1.0, uReveal);
-      hot *= 1.0 - uReveal;
+      hot = exp(-d2 * 4.2) * uSpotI;
+      float halo = exp(-d2 * 0.5) * uSpotI;
+      float lit = uLit * (0.0016 + wake * (0.052 + 0.02 * mottle) * spill + hot * 0.95 + halo * 0.22);
+      float rev = waveAt(p, 1.2);
+      darkF = mix(min(lit, 1.0), 1.0, rev);
+      hot *= 1.0 - rev;
     } else {
-      darkF = uReveal;
+      darkF = waveAt(p, 3.0) * uReveal;
     }
 
     gl_PointSize = min(aSize * puls * (1.0 + 1.3 * hot) * uProj / max(dist, 0.2), 110.0);
@@ -144,6 +160,7 @@ const BULB_V = /* glsl */ `
   uniform float uProj;
   uniform float uRef;
   uniform float uBeam;
+  uniform float uLit;
   varying vec3 vColor;
   varying float vFade;
   void main() {
@@ -151,9 +168,10 @@ const BULB_V = /* glsl */ `
     vec4 mv = modelViewMatrix * vec4(p, 1.0);
     float dist = -mv.z;
 
+    // 灯珠不是瞬亮，而是零点几秒内暖起来，之后持续发亮并轻微呼吸
     float age = uBeam - aOrder;
-    float on = smoothstep(-0.004, 0.012, age);
-    float pop = age > 0.0 ? exp(-age * 9.0) : 0.0;
+    float on = uLit * smoothstep(-0.012, 0.045, age);
+    float pop = age > 0.0 ? exp(-age * 7.0) : 0.0;
     float tw = 0.5 + 0.5 * sin(uTime * (1.1 + aPhase * 2.4) + aPhase * 6.283);
     float vary = 0.78 + 0.44 * fract(aPhase * 5.31);
     float bri = on * (1.0 + (4.0 + 4.0 * fract(aPhase * 2.17)) * pop) * (0.82 + 0.18 * tw) * vary;
@@ -191,9 +209,9 @@ const BURST_V = /* glsl */ `
   uniform float uBurstT;
   varying float vA;
   void main() {
-    float k = clamp(uBurstT / 0.62, 0.0, 1.0);
+    float k = clamp(uBurstT / 0.85, 0.0, 1.0);
     float e = 1.0 - pow(1.0 - k, 3.0);
-    vec3 p = position + aDir * aSpd * e * 5.2;
+    vec3 p = position + aDir * aSpd * e * 6.6;
     vec4 mv = modelViewMatrix * vec4(p, 1.0);
     gl_PointSize = min(aSize * (1.0 - 0.65 * k) * uProj / max(-mv.z, 0.3), 150.0);
     gl_Position = projectionMatrix * mv;
@@ -262,18 +280,18 @@ const STAR_F = /* glsl */ `
   }
 `;
 
-// 星爆的局部光晕：以星心为中心向外扩一圈暖光，只照亮树顶，不遮住整屏
+// 星爆的局部光晕：以星心为中心向外扩一圈暖光，先照亮树顶再漫下来，不做纯白遮屏
 const STARFLASH_F = /* glsl */ `
   precision highp float;
   uniform float uBurstT;
   varying vec2 vUv;
   void main() {
-    float k = clamp(uBurstT / 0.6, 0.0, 1.0);
-    float e = 1.0 - pow(1.0 - k, 2.5);
+    float k = clamp(uBurstT / 0.8, 0.0, 1.0);
+    float e = 1.0 - pow(1.0 - k, 2.6);
     vec2 q = vUv * 2.0 - 1.0;
-    float r = length(q) / mix(0.18, 1.0, e);
-    float core = exp(-r * r * 3.0);
-    float a = core * (1.0 - k) * (1.0 - k);
+    float r = length(q) / mix(0.12, 1.0, e);
+    float core = exp(-r * r * 5.0);
+    float a = core * (1.0 - k) * (1.0 - k) * 0.9;
     gl_FragColor = vec4(vec3(1.0, 0.86, 0.62) * a, a);
   }
 `;
@@ -287,9 +305,11 @@ const SNOW_V = /* glsl */ `
   uniform vec3 uSpotW;
   uniform float uSpotI;
   uniform float uReveal;
+  uniform float uWave;
   varying float vA;
   varying float vSoft;
   varying float vWarm;
+  const float STAR_Y = ${STAR_Y.toFixed(4)};
   void main() {
     vec3 p = position;
     float fall = mod(p.y - uTime * aSeed.y * 1.35 * uMotion, uFall);
@@ -304,12 +324,13 @@ const SNOW_V = /* glsl */ `
 
     float edge = smoothstep(0.0, 1.8, fall) * (1.0 - smoothstep(uFall - 2.6, uFall, fall));
     float near = 1.0 - smoothstep(-1.6, 0.4, mv.z);
-    // 点灯阶段只有当前灯珠附近的雪花被照亮，近处更亮更暖
+    // 点灯阶段只有当前灯珠附近的雪花被照亮，近处更亮更暖；星爆的波前推过来才整体亮起
     vec3 ds = p - uSpotW;
     float d2 = dot(ds, ds);
     float core = exp(-d2 * 3.4) * uSpotI;
-    float halo = exp(-d2 * 0.85) * uSpotI;
-    vA = edge * near * clamp(1.0 - (dist - 8.0) / 26.0, 0.25, 1.0) * (uReveal * 0.95 + core * 2.6 + halo * 0.55);
+    float halo = exp(-d2 * 0.7) * uSpotI;
+    float rev = 1.0 - smoothstep(uWave, uWave + 7.0, distance(p, vec3(0.0, STAR_Y, 0.0)));
+    vA = edge * near * clamp(1.0 - (dist - 8.0) / 26.0, 0.25, 1.0) * (rev * uReveal * 0.95 + core * 2.6 + halo * 0.6);
     vWarm = clamp(core * 1.6, 0.0, 1.0);
     vSoft = aSeed.z;
   }
@@ -693,6 +714,8 @@ class TreeInstance implements SceneInstance {
   private uSpotW = { value: new THREE.Vector3() };
   private uSpotI = { value: 0 };
   private uReveal = { value: 1 };
+  private uLit = { value: 1 };
+  private uWave = { value: 99 };
   private uStarI = { value: 1 };
   private uBurstT = { value: 99 };
   private uFlash = { value: 0 };
@@ -732,6 +755,8 @@ class TreeInstance implements SceneInstance {
     if (this.introOn) {
       this.uBeam.value = 0;
       this.uReveal.value = 0;
+      this.uLit.value = 0;
+      this.uWave.value = -6;
       this.uStarI.value = 0;
       this.uSpotI.value = 0;
       this.spinGate = 0;
@@ -743,8 +768,14 @@ class TreeInstance implements SceneInstance {
     this.world.add(this.spin);
     this.scene.add(this.world);
 
-    // dark: 0 自带开关(gain) / 1 随灯珠逐步点亮 / 2 整体随 uReveal 淡入
-    const spark = (boost: number, dark = 0, gain: { value: number } = { value: 1 }): THREE.ShaderMaterial => {
+    // dark: 0 自带开关(gain) / 1 随灯珠逐步点亮 / 2 整体随星爆波前淡入
+    // worldSpot: 粒子挂在 scene 而不是 spin 时，光斑要用世界坐标
+    const spark = (
+      boost: number,
+      dark = 0,
+      gain: { value: number } = { value: 1 },
+      worldSpot = false,
+    ): THREE.ShaderMaterial => {
       const m = new THREE.ShaderMaterial({
         uniforms: {
           uTime: this.uTime,
@@ -752,9 +783,11 @@ class TreeInstance implements SceneInstance {
           uMotion: this.uMotion,
           uRef: this.uRef,
           uBeam: this.uBeam,
-          uSpot: this.uSpot,
+          uSpot: worldSpot ? this.uSpotW : this.uSpot,
           uSpotI: this.uSpotI,
           uReveal: this.uReveal,
+          uLit: this.uLit,
+          uWave: this.uWave,
           uGain: gain,
           uDark: { value: dark },
           uBoost: { value: boost },
@@ -797,7 +830,7 @@ class TreeInstance implements SceneInstance {
     this.owned.push(starGeo, starBodyMat);
     this.star.add(starBody);
 
-    const starFlashGeo = new THREE.PlaneGeometry(5.6, 5.6);
+    const starFlashGeo = new THREE.PlaneGeometry(6.4, 6.4);
     const starFlashMat = new THREE.ShaderMaterial({
       uniforms: { uBurstT: this.uBurstT },
       vertexShader: PLANE_V,
@@ -812,13 +845,14 @@ class TreeInstance implements SceneInstance {
     this.owned.push(starFlashGeo, starFlashMat);
     this.star.add(starFlash);
 
-    /* 灯珠：沿螺旋一颗颗点亮的暖光珠 */
+    /* 灯珠：暖光珠本体 + 一圈范围更大的柔光，照亮附近那一片 */
     const bulbMat = new THREE.ShaderMaterial({
       uniforms: {
         uTime: this.uTime,
         uProj: this.uProj,
         uRef: this.uRef,
         uBeam: this.uBeam,
+        uLit: this.uLit,
         uBoost: this.uBulbBoost,
       },
       vertexShader: BULB_V,
@@ -828,7 +862,7 @@ class TreeInstance implements SceneInstance {
       blending: THREE.AdditiveBlending,
     });
     this.owned.push(bulbMat);
-    add(buildBulbs(96), bulbMat, this.spin);
+    add(buildBulbs(76), bulbMat, this.spin);
 
     /* 星爆碎片 */
     const burstMat = new THREE.ShaderMaterial({
@@ -863,8 +897,8 @@ class TreeInstance implements SceneInstance {
     this.owned.push(flashGeo, flashMat);
     this.scene.add(flash);
 
-    add(buildDrift(Math.max(120, Math.round(1100 * s))), spark(1, 1), this.scene);
-    add(buildBokeh(thumb ? 80 : 240), spark(1, 2), this.scene);
+    add(buildDrift(Math.max(120, Math.round(1100 * s))), spark(1, 1, { value: 1 }, true), this.scene);
+    add(buildBokeh(thumb ? 80 : 240), spark(1, 2, { value: 1 }, true), this.scene);
 
     /* 飘雪 */
     const snow = buildSnow(Math.max(400, Math.round(3400 * Math.min(1, s * 1.6))));
@@ -878,6 +912,7 @@ class TreeInstance implements SceneInstance {
         uSpotW: this.uSpotW,
         uSpotI: this.uSpotI,
         uReveal: this.uReveal,
+        uWave: this.uWave,
         uTint: { value: new THREE.Color('#eaf6ff') },
       },
       vertexShader: SNOW_V,
@@ -1113,6 +1148,8 @@ class TreeInstance implements SceneInstance {
     const t = (this.introT += dt);
     const beam = Math.min(1.6, Math.max(0, (t - T_BEAD0) / (T_BEAD1 - T_BEAD0)));
     this.uBeam.value = beam;
+    // 第一颗灯珠暖起来之前，屏幕上什么都没有
+    this.uLit.value = smooth(T_BEAD0 - 0.1, T_BEAD0 + 0.35, t);
 
     // 当前灯珠的位置：树局部空间给针叶/灯串，绕 Y 转一圈后给雪花和远景
     bulbAt(Math.min(1, beam), this.spotLocal);
@@ -1124,27 +1161,31 @@ class TreeInstance implements SceneInstance {
       this.spotLocal.y + this.world.position.y,
       -this.spotLocal.x * s + this.spotLocal.z * c,
     );
-    this.uSpotI.value = smooth(T_BEAD0, T_BEAD0 + 0.25, t) * (1 - smooth(T_BEAD1, T_BEAD1 + 0.7, t));
+    this.uSpotI.value = smooth(T_BEAD0, T_BEAD0 + 0.3, t) * (1 - smooth(T_BEAD1, T_BEAD1 + 0.8, t));
 
     // 星冠点亮、停一拍、炸开；闪光退掉后再回来
-    let star = smooth(T_STAR, T_STAR + 0.35, t);
+    let star = smooth(T_STAR, T_STAR + 0.4, t);
     if (t >= T_BURST) {
       const d = t - T_BURST;
-      star = Math.max(1 - Math.min(1, d / 0.08), smooth(0.75, 1.2, d));
+      star = Math.max(1 - Math.min(1, d / 0.09), smooth(0.75, 1.25, d));
     }
     this.uStarI.value = star;
     this.uBurstT.value = t >= T_BURST ? t - T_BURST : 99;
 
     const fd = t - T_BURST;
-    // 只做一记很轻的提亮，主要靠星心的局部光晕，不做白屏
-    this.uFlash.value = fd <= 0 ? 0 : Math.min(1, fd / 0.04) * 0.04 * Math.exp(-fd * 8.0);
-    this.uReveal.value = smooth(T_BURST + 0.05, T_BURST + 0.8, t);
-    this.spinGate = smooth(T_BURST + 0.25, T_BURST + 1.1, t);
+    // 炸开：一记很轻的全屏提亮 + 从星心向外推的光波，波前扫过树身、雪花、远景
+    this.uFlash.value = fd <= 0 ? 0 : Math.min(1, fd / 0.05) * 0.05 * Math.exp(-fd * 5.5);
+    // 波前半径：约 0.55s 漫过整棵树，1.3s 推到最远的散景
+    this.uWave.value = fd <= 0 ? -6 : 46 * Math.pow(Math.min(1, fd / 1.3), 2);
+    this.uReveal.value = smooth(T_BURST, T_BURST + 0.9, t);
+    this.spinGate = smooth(T_BURST + 0.35, T_BURST + 1.25, t);
 
     if (t >= T_END) {
       this.introOn = false;
       this.uBeam.value = 1.6;
       this.uSpotI.value = 0;
+      this.uLit.value = 1;
+      this.uWave.value = 99;
       this.uReveal.value = 1;
       this.uStarI.value = 1;
       this.uBurstT.value = 99;
