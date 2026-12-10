@@ -1,7 +1,9 @@
 import type { ParticleScene } from './types';
 import { christmasTree } from './tree';
+import { christmasTree2 } from './tree2';
 
-const REGISTRY: ParticleScene[] = [christmasTree];
+// tree2 是当前在调的版本，tree 保留它复制出来时的样子
+const REGISTRY: ParticleScene[] = [christmasTree2, christmasTree];
 
 /**
  * ?demo=3 会把已注册的图案复制成 3 组卡片，用来压测多 slot 调度。

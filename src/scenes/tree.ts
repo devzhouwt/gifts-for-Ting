@@ -1224,7 +1224,7 @@ class TreeInstance implements SceneInstance {
 export const christmasTree: ParticleScene = {
   meta: {
     id: 'tree',
-    title: '圣诞树',
+    title: '圣诞树 · 原版',
     subtitle: '暗夜荧光 · 灯串与飘雪',
     accent: '#5fe3a1',
     hint: '按住拖动可以旋转 · 移动鼠标画面会跟着动',

@@ -38,7 +38,8 @@ src/
     quality.ts   质量档位（粒子数、辉光、内部分辨率、动画速度）
   scenes/
     types.ts     ParticleScene 接口 —— 新增图案只要实现它
-    tree.ts      圣诞树
+    tree.ts      圣诞树（tree2 复制出来时的备份，不再改动）
+    tree2.ts     圣诞树（当前在调的版本）
     index.ts     注册表
   ui/
     gallery.ts   卡片 DOM、IntersectionObserver 可见性、rect 同步
