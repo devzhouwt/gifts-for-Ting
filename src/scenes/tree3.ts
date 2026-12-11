@@ -41,8 +41,8 @@ const SNOW_SPAN = 30;
 // 超出部分每 rad/s 按 SHED_RATE 的速度甩落，每单位雪量抛 SHED_EMIT 颗雪粒
 const SHED_W0 = 1.5;
 const SHED_RATE = 0.34;
-const SHED_EMIT = 380;
-const SHED_POOL = 800;
+const SHED_EMIT = 700;
+const SHED_POOL = 1600;
 
 /** 高度比例 u(0 尖 → 1 底) 处的树表半径，含分层裙摆 */
 function surfaceRadius(u: number): number {
@@ -1396,8 +1396,8 @@ class TreeInstance implements SceneInstance {
     const src = this.canopyPos;
     const outer = this.canopyOuter;
     const count = outer ? outer.length : src.length / 3;
-    // 线速度压一档并封顶：太快会散成满屏看不见的小点，要留在树附近才读得出「雪被甩下来」
-    const w = Math.min(this.dragW, 6) * 0.45;
+    // 线速度封顶：够快、看得见成股甩出去，但别快到散成满屏小点
+    const w = Math.min(this.dragW, 9) * 0.62;
     for (let k = 0; k < n; k++) {
       const i = this.shedHead;
       if (this.shedLife[i] <= 0) this.shedLive++;
@@ -1409,10 +1409,10 @@ class TreeInstance implements SceneInstance {
       pos[j] = v.x;
       pos[j + 1] = v.y;
       pos[j + 2] = v.z;
-      vel[j] = v.z * w + v.x * range(0.06, 0.4) + range(-0.2, 0.2);
-      vel[j + 1] = range(0.2, 0.95);
-      vel[j + 2] = -v.x * w + v.z * range(0.06, 0.4) + range(-0.2, 0.2);
-      this.shedSpan[i] = range(0.7, 1.4);
+      vel[j] = v.z * w + v.x * range(0.12, 0.55) + range(-0.25, 0.25);
+      vel[j + 1] = range(0.25, 1.3);
+      vel[j + 2] = -v.x * w + v.z * range(0.12, 0.55) + range(-0.25, 0.25);
+      this.shedSpan[i] = range(0.8, 1.5);
       this.shedLife[i] = this.shedSpan[i];
       life[i] = 1;
     }
@@ -1425,7 +1425,7 @@ class TreeInstance implements SceneInstance {
     const pos = this.shedPos;
     const vel = this.shedVel;
     const life = this.shedLifeAttr!.array as Float32Array;
-    const damp = Math.pow(0.78, dt);
+    const damp = Math.pow(0.8, dt);
     for (let i = 0; i < SHED_POOL; i++) {
       if (this.shedLife[i] <= 0) continue;
       this.shedLife[i] -= dt;
@@ -1437,7 +1437,7 @@ class TreeInstance implements SceneInstance {
         continue;
       }
       vel[j] *= damp;
-      vel[j + 1] = vel[j + 1] * damp - 3.1 * dt;
+      vel[j + 1] = vel[j + 1] * damp - 3.4 * dt;
       vel[j + 2] *= damp;
       pos[j] += vel[j] * dt;
       pos[j + 1] += vel[j + 1] * dt;
