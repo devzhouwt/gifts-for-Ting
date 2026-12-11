@@ -1308,8 +1308,13 @@ class TreeInstance implements SceneInstance {
 
     const title = document.createElement('div');
     title.textContent = '积雪 · 甩雪 调参';
-    title.style.cssText = 'color:#5fe3a1;margin-bottom:6px;letter-spacing:.08em;';
+    title.style.cssText = 'color:#5fe3a1;margin-bottom:2px;letter-spacing:.08em;';
     panel.appendChild(title);
+    // 触屏没有悬停，桌面有原生 tooltip：两种设备都能看到参数含义
+    const tip = document.createElement('div');
+    tip.textContent = '悬停或点参数名看说明';
+    tip.style.cssText = 'color:#7fae98;font-size:10px;margin-bottom:6px;letter-spacing:.04em;';
+    panel.appendChild(tip);
 
     const rows: Array<{
       key: keyof typeof P;
@@ -1381,11 +1386,21 @@ class TreeInstance implements SceneInstance {
       head.style.cssText = 'display:flex;justify-content:space-between;gap:8px;';
       const name = document.createElement('span');
       name.textContent = r.label;
-      name.style.cssText = 'cursor:help;';
+      // 点按展开行内说明：触屏上没有 hover，这是看含义的唯一入口；点开的名字变亮作状态反馈
+      name.style.cssText = 'cursor:help;border-bottom:1px dotted rgba(95,227,161,.45);';
       const val = document.createElement('span');
       val.textContent = P[r.key].toFixed(r.digits) + ' ' + r.unit;
       val.style.cssText = 'color:#8fb8a4;';
       head.append(name, val);
+      const desc = document.createElement('div');
+      desc.textContent = r.title;
+      desc.style.cssText =
+        'display:none;color:#7fae98;font-size:10px;line-height:1.5;margin-top:3px;padding-right:2px;';
+      name.addEventListener('click', () => {
+        const open = desc.style.display === 'none';
+        desc.style.display = open ? 'block' : 'none';
+        name.style.color = open ? '#5fe3a1' : '';
+      });
       const input = document.createElement('input');
       input.type = 'range';
       input.min = String(r.min);
@@ -1400,7 +1415,7 @@ class TreeInstance implements SceneInstance {
         P[r.key] = v;
         val.textContent = v.toFixed(r.digits) + ' ' + r.unit;
       });
-      row.append(head, input);
+      row.append(head, input, desc);
       panel.appendChild(row);
     }
     const read = document.createElement('div');
