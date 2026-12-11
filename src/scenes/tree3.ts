@@ -1307,25 +1307,37 @@ class TreeInstance implements SceneInstance {
     panel.addEventListener('pointermove', (e) => e.stopPropagation());
     panel.addEventListener('pointerdown', (e) => e.stopPropagation());
 
-    // 标题栏可点击折叠：面板常驻右下角会挡住画面，收起后只剩一行标题胶囊
+    // 标题栏可点击折叠：面板常驻右下角会挡住画面。右侧用带文字的胶囊按钮提示，
+    // 光一个小箭头太隐蔽，用户发现不了还能收起
     const headRow = document.createElement('div');
     headRow.style.cssText =
-      'display:flex;align-items:center;justify-content:space-between;cursor:pointer;' +
+      'display:flex;align-items:center;justify-content:space-between;gap:8px;cursor:pointer;' +
       'margin-bottom:2px;letter-spacing:.08em;';
     const title = document.createElement('div');
     title.textContent = '积雪 · 甩雪 调参';
     title.style.cssText = 'color:#5fe3a1;';
-    const arrow = document.createElement('span');
-    arrow.textContent = '▾';
-    arrow.style.cssText = 'color:#7fae98;font-size:10px;transition:transform .25s ease;';
-    headRow.append(title, arrow);
+    const foldBtn = document.createElement('span');
+    foldBtn.textContent = '收起 ▴';
+    foldBtn.style.cssText =
+      'flex:none;color:#9fd8bd;font-size:10px;line-height:1.4;padding:2px 9px;' +
+      'border:1px solid rgba(95,227,161,.5);border-radius:999px;cursor:pointer;' +
+      'transition:color .2s ease,border-color .2s ease;';
+    foldBtn.addEventListener('pointerenter', () => {
+      foldBtn.style.color = '#5fe3a1';
+      foldBtn.style.borderColor = 'rgba(95,227,161,.85)';
+    });
+    foldBtn.addEventListener('pointerleave', () => {
+      foldBtn.style.color = '';
+      foldBtn.style.borderColor = '';
+    });
+    headRow.append(title, foldBtn);
     panel.appendChild(headRow);
     const content = document.createElement('div');
     panel.appendChild(content);
     headRow.addEventListener('click', () => {
       const open = content.style.display === 'none';
       content.style.display = open ? 'block' : 'none';
-      arrow.style.transform = open ? '' : 'rotate(-90deg)';
+      foldBtn.textContent = open ? '收起 ▴' : '展开 ▾';
       // 收起时行都消失，行上的 pointerleave 不再触发，悬着的浮层要手动关掉
       if (!open) hideTip();
     });
