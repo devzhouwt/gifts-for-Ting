@@ -1314,25 +1314,74 @@ class TreeInstance implements SceneInstance {
     const rows: Array<{
       key: keyof typeof P;
       label: string;
+      /** 悬停整行时显示的参数含义说明 */
+      title: string;
       min: number;
       max: number;
       step: number;
       digits: number;
       unit: string;
     }> = [
-      { key: 'delay', label: '积雪延迟', min: 0, max: 8, step: 0.1, digits: 1, unit: 's' },
-      { key: 'span', label: '积满耗时', min: 5, max: 60, step: 1, digits: 0, unit: 's' },
-      { key: 'shedW0', label: '甩雪阈值', min: 1, max: 10, step: 0.1, digits: 1, unit: 'rad/s' },
-      { key: 'shedRate', label: '甩落速率', min: 0.1, max: 1.2, step: 0.02, digits: 2, unit: '/(rad/s)' },
-      { key: 'shedEmit', label: '粒子密度', min: 4000, max: 15000, step: 100, digits: 0, unit: '颗' },
+      {
+        key: 'delay',
+        label: '积雪延迟',
+        title: '星核引爆后等多久开始积雪；甩雪停下后也等同样久才恢复积雪（两处共用）',
+        min: 0,
+        max: 8,
+        step: 0.1,
+        digits: 1,
+        unit: 's',
+      },
+      {
+        key: 'span',
+        label: '积满耗时',
+        title: '积雪从 0% 匀速积满到 100% 需要的秒数',
+        min: 5,
+        max: 60,
+        step: 1,
+        digits: 0,
+        unit: 's',
+      },
+      {
+        key: 'shedW0',
+        label: '甩雪阈值',
+        title: '转速超过多少 rad/s 才触发甩雪；慢拖和正常自转都不会打断积雪',
+        min: 1,
+        max: 10,
+        step: 0.1,
+        digits: 1,
+        unit: 'rad/s',
+      },
+      {
+        key: 'shedRate',
+        label: '甩落速率',
+        title: '超过阈值后每多转 1 rad/s，每秒多甩掉多少比例的积雪',
+        min: 0.1,
+        max: 1.2,
+        step: 0.02,
+        digits: 2,
+        unit: '/(rad/s)',
+      },
+      {
+        key: 'shedEmit',
+        label: '甩雪密度',
+        title: '每单位积雪量抛出的雪粒数量，数值越大甩雪时飞出的雪越多',
+        min: 4000,
+        max: 15000,
+        step: 100,
+        digits: 0,
+        unit: '颗',
+      },
     ];
     for (const r of rows) {
       const row = document.createElement('div');
       row.style.cssText = 'margin-bottom:5px;';
+      row.title = r.title;
       const head = document.createElement('div');
       head.style.cssText = 'display:flex;justify-content:space-between;gap:8px;';
       const name = document.createElement('span');
       name.textContent = r.label;
+      name.style.cssText = 'cursor:help;';
       const val = document.createElement('span');
       val.textContent = P[r.key].toFixed(r.digits) + ' ' + r.unit;
       val.style.cssText = 'color:#8fb8a4;';
@@ -1343,6 +1392,7 @@ class TreeInstance implements SceneInstance {
       input.max = String(r.max);
       input.step = String(r.step);
       input.value = String(P[r.key]);
+      input.title = r.title;
       input.style.cssText = 'width:100%;margin:2px 0 0;accent-color:#5fe3a1;height:14px;cursor:pointer;';
       input.addEventListener('input', () => {
         const v = Number(input.value);
