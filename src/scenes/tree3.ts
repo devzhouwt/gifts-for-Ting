@@ -1,5 +1,5 @@
-// tree2.ts（圣诞树 02）的副本。03 新增：仪式放完进入稳定态后，闲置 10 秒树冠开始
-// 逐渐积雪，约 30 秒积满后不再变多。
+// tree2.ts（圣诞树 02）的副本。03 新增：星核引爆后树冠开始逐渐积雪（调试期提前了起点），
+// 约 30 秒积满；转速超过甩雪门槛才算打断积雪，甩雪时会把已积的雪甩掉。
 // 编号约定：每验收一版就复制成新文件递增编号，旧文件冻结不再改动。
 import * as THREE from 'three';
 import { motionOf, reducedMotion, type Quality } from '../core/quality';
@@ -34,8 +34,7 @@ const T_END = 6.0;
 const STAR_Y = TIP_Y + 0.46;
 /** 实体星比满尺寸收两档：出场时它是颗小小的星核，星爆才把星冠推放到满尺寸 */
 const STAR_PRE = 0.62;
-/** 积雪节奏：仪式放完进入稳定态后，闲置多久开始积、从开始到积满用多久 */
-const SNOW_IDLE = 10;
+/** 积雪节奏：从积雪起点到积满用多久 */
 const SNOW_SPAN = 30;
 // 甩雪：旋转角速度超过 SHED_W0 才离心脱雪（慢拖和自转都甩不动），
 // 超出部分每 rad/s 按 SHED_RATE 的速度甩落，每单位雪量抛 SHED_EMIT 颗雪粒
@@ -848,9 +847,6 @@ class TreeInstance implements SceneInstance {
   private chargePhase = 0;
   private uSnow = { value: 0 };
   private snowOn = false;
-  private lastAct = 0;
-  private lastPx = 0;
-  private lastPy = 0;
   // 甩雪：本帧的有效旋转角速度 + CPU 粒子池
   private dragW = 0;
   private canopyPos: Float32Array = new Float32Array(0);
@@ -1279,15 +1275,10 @@ class TreeInstance implements SceneInstance {
   update(ctx: FrameCtx): void {
     this.t += ctx.dt * this.motion;
     this.uTime.value = this.t;
-    // 积雪计时：任何指针操作都刷新闲置计时；仪式放完后闲置够 SNOW_IDLE 才开始积，
-    // SNOW_SPAN 秒匀速积满，之后不再变多；拖拽甩得快会把已积的雪甩掉
-    if (ctx.active) {
-      const inp = ctx.input;
-      if (inp.down || inp.dx !== 0 || inp.dy !== 0 || inp.px !== this.lastPx || inp.py !== this.lastPy) this.lastAct = this.t;
-      this.lastPx = inp.px;
-      this.lastPy = inp.py;
-    }
-    if (this.snowOn && this.t - this.lastAct > SNOW_IDLE) {
+    // 积雪：星核引爆后就开始（调试期提前了起点），匀速积到 1。
+    // 小幅度拖拽完全不影响；只有转速超过甩雪门槛才算打断——甩雪进行中不积，
+    // 转慢下来立刻接着积，已积的雪不重来
+    if (this.snowOn && this.dragW <= SHED_W0) {
       this.uSnow.value = Math.min(1, this.uSnow.value + ctx.dt / SNOW_SPAN);
     }
     this.uProj.value = (ctx.height * 0.5) / Math.tan(((this.camera.fov * 0.5) * Math.PI) / 180);
@@ -1509,6 +1500,8 @@ class TreeInstance implements SceneInstance {
     this.uWave.value = fd <= 0 ? -6 : 46 * Math.pow(Math.min(1, fd / 1.3), 2);
     this.uReveal.value = smooth(T_BURST, T_BURST + 0.9, t);
     this.spinGate = smooth(T_BURST + 0.35, T_BURST + 1.25, t);
+    // 星核引爆的同时就开始积雪——调试期把起点提前到引爆，正式版会挪回仪式放完
+    if (t >= T_BURST) this.snowOn = true;
 
     if (t >= T_END) {
       this.introOn = false;
@@ -1525,8 +1518,6 @@ class TreeInstance implements SceneInstance {
       this.uBurstT.value = 99;
       this.uFlash.value = 0;
       this.spinGate = 1;
-      // 仪式放完，树进入自转的稳定态，从这一刻起闲置才会开始积雪
-      this.snowOn = true;
     }
   }
 
