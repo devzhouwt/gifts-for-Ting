@@ -36,6 +36,8 @@ const STAR_Y = TIP_Y + 0.46;
 const STAR_PRE = 0.62;
 /** 积雪节奏：从积雪起点到积满用多久 */
 const SNOW_SPAN = 30;
+/** 积雪延迟：星核引爆后等多久开始积雪、甩雪停下后等多久恢复积雪，两处共用这一个参数 */
+const SNOW_DELAY = 0;
 // 甩雪：旋转角速度超过 SHED_W0 才离心脱雪（慢拖和自转都甩不动），
 // 超出部分每 rad/s 按 SHED_RATE 的速度甩落，每单位雪量抛 SHED_EMIT 颗雪粒
 const SHED_W0 = 1.5;
@@ -847,6 +849,8 @@ class TreeInstance implements SceneInstance {
   private chargePhase = 0;
   private uSnow = { value: 0 };
   private snowOn = false;
+  // 积雪闸门：引爆时盖章一次、转速超过甩雪门槛期间每帧刷新，距盖章超过 SNOW_DELAY 才允许积雪
+  private snowGateT = 0;
   // 甩雪：本帧的有效旋转角速度 + CPU 粒子池
   private dragW = 0;
   private canopyPos: Float32Array = new Float32Array(0);
@@ -1276,9 +1280,9 @@ class TreeInstance implements SceneInstance {
     this.t += ctx.dt * this.motion;
     this.uTime.value = this.t;
     // 积雪：星核引爆后就开始（调试期提前了起点），匀速积到 1。
-    // 小幅度拖拽完全不影响；只有转速超过甩雪门槛才算打断——甩雪进行中不积，
-    // 转慢下来立刻接着积，已积的雪不重来
-    if (this.snowOn && this.dragW <= SHED_W0) {
+    // 小幅度拖拽完全不影响；转速超过甩雪门槛才算打断——甩雪进行中不积，
+    // 闸门被持续刷新，停下后还要再过 SNOW_DELAY 才恢复，已积的雪不重来
+    if (this.snowOn && this.dragW <= SHED_W0 && this.t - this.snowGateT >= SNOW_DELAY) {
       this.uSnow.value = Math.min(1, this.uSnow.value + ctx.dt / SNOW_SPAN);
     }
     this.uProj.value = (ctx.height * 0.5) / Math.tan(((this.camera.fov * 0.5) * Math.PI) / 180);
@@ -1350,6 +1354,8 @@ class TreeInstance implements SceneInstance {
         this.spawnShed(n);
       }
     }
+    // 只要转速超过门槛就一直把闸门往后推，恢复积雪的延迟从最后一次快转算起
+    if (this.dragW > SHED_W0) this.snowGateT = this.t;
     this.pumpShed(ctx.dt);
     this.world.position.y = Math.sin(this.t * 0.6) * 0.02;
 
@@ -1500,8 +1506,12 @@ class TreeInstance implements SceneInstance {
     this.uWave.value = fd <= 0 ? -6 : 46 * Math.pow(Math.min(1, fd / 1.3), 2);
     this.uReveal.value = smooth(T_BURST, T_BURST + 0.9, t);
     this.spinGate = smooth(T_BURST + 0.35, T_BURST + 1.25, t);
-    // 星核引爆的同时就开始积雪——调试期把起点提前到引爆，正式版会挪回仪式放完
-    if (t >= T_BURST) this.snowOn = true;
+    // 星核引爆的同时就允许积雪（调试期把起点提前到引爆，正式版会挪回仪式放完），
+    // 实际开始积还要等过 SNOW_DELAY
+    if (t >= T_BURST) {
+      this.snowOn = true;
+      this.snowGateT = this.t;
+    }
 
     if (t >= T_END) {
       this.introOn = false;
