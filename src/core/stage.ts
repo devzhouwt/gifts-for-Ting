@@ -330,6 +330,10 @@ export class Stage {
       // 已经有一根手指/鼠标在拖，第二根不接管（否则 lastX 跳变，树会抽搐一下）
       if (this.input.down) return;
       if (!this.inputEl.contains(e.target as Node)) return;
+      // 按在按钮/滑条等交互控件上时不接管也不捕获：setPointerCapture 会把后续
+      // pointerup 重定向到本元素，浏览器合成的 click 落在两者的公共祖先上，
+      // 返回画廊这类按钮的 click 监听就永远收不到（实测 click target 变成 detail）
+      if ((e.target as Element).closest('button, input, select, textarea, a')) return;
       this.input.down = true;
       this.inputPointerId = e.pointerId;
       this.lastX = e.clientX;
