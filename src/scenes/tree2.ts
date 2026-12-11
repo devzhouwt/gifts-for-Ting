@@ -768,6 +768,8 @@ class TreeInstance implements SceneInstance {
   private introT = 0;
   private spinGate = 1;
   private spotLocal = new THREE.Vector3();
+  private sweepD = new THREE.Vector3();
+  private sweepQ = new THREE.Quaternion();
   private uSweepDir = { value: new THREE.Vector2(0, -1) };
   private uSweepI = { value: 0 };
 
@@ -1238,13 +1240,16 @@ class TreeInstance implements SceneInstance {
     this.spotNdc.copy(this.uSpotW.value).project(this.camera);
     this.uSpotUv.value.set(this.spotNdc.x * 0.5 + 0.5, this.spotNdc.y * 0.5 + 0.5);
 
-    // 灯串是螺旋着往上爬的，星核表面也有一束光跟着绕：相位随灯珠的爬升推进，
-    // 被扫到的一侧更亮、灯转走后暗回去。方向略偏下，毕竟灯是从树冠下方上来的
-    const sweepAng = Math.min(1, beam) * Math.PI * 2 * 2.2;
-    const tx = Math.cos(sweepAng);
-    const ty = Math.sin(sweepAng) - 0.35;
+    // 星面上的光跟着当前灯珠走：从星心指向灯珠的向量投到星面上就是屏幕方向，
+    // 灯珠在左侧时星的左边更亮，灯珠绕到右边去，原来那侧就暗回去
+    const dq = this.sweepD.copy(this.uSpotW.value).sub(this.star.position);
+    this.sweepQ.copy(this.star.quaternion).invert();
+    dq.applyQuaternion(this.sweepQ);
+    // 灯珠快到顶时几乎就在星正下方，横向分量略做强调，左右的明暗摆动才读得出来
+    const tx = -dq.y * 1.8;
+    const ty = dq.x;
     const tl = Math.hypot(tx, ty) || 1;
-    // 方向做一次低通，星面不跟着数值跳变
+    // 灯珠约 0.36s 绕树一圈，方向做低通让星面的摆动柔和地跟、不抖
     const sk = 1 - Math.exp(-dt * 12);
     const sd = this.uSweepDir.value;
     sd.x += (tx / tl - sd.x) * sk;
