@@ -773,6 +773,8 @@ class TreeInstance implements SceneInstance {
   private sweepQ = new THREE.Quaternion();
   private uSweepDir = { value: new THREE.Vector2(0, -1) };
   private uSweepI = { value: 0 };
+  private chargeA = 0;
+  private chargePhase = 0;
 
   private world = new THREE.Group();
   private spin = new THREE.Group();
@@ -811,6 +813,7 @@ class TreeInstance implements SceneInstance {
       this.uSolid.value = 1;
       this.uIgnite.value = 0;
       this.uSweepI.value = 0;
+      this.chargeA = 0;
       this.uSpotI.value = 0;
       this.spinGate = 0;
     }
@@ -1213,7 +1216,9 @@ class TreeInstance implements SceneInstance {
     const grow = this.introOn ? 0.94 + 0.06 * spring : 1;
     // 星核比满尺寸收两档，星爆把整个星冠推放到满尺寸
     const expand = this.introOn ? STAR_PRE + (1 - STAR_PRE) * smooth(T_BURST, T_BURST + 0.32, this.introT) : 1;
-    this.star.scale.setScalar(grow * expand * settle);
+    // 蓄力期星核跟着亮度脉动一鼓一鼓，跟灯珠共享同一相位，鼓到最胀的那一下正好引爆
+    const swell = this.introOn ? 1 + 0.1 * this.chargeA * (0.5 + 0.5 * Math.sin(this.chargePhase)) : 1;
+    this.star.scale.setScalar(grow * expand * settle * swell);
     // 粒子星辉的过冲闪光挪到接手那一刻，凝实阶段它本来就该压着
     const si = smooth(T_BURST, T_BURST + 0.5, this.introT);
     this.starMat.uniforms.uBoost.value = this.starBoost * (1 + 1.4 * Math.sin(Math.PI * si));
@@ -1263,7 +1268,13 @@ class TreeInstance implements SceneInstance {
     // 星冠：实体星核从出场第一帧就挂在树顶，只是暗着；灯珠爬近树冠才开始把它焐热，
     // 最顶一颗到位时正式点亮。星爆后实体在 0.12s 内退干净，粒子从那之后才接上，两者不交叠
     this.uIgnite.value = smooth(T_STAR - 0.7, T_STAR + 0.2, t);
-    this.uSolid.value = 1 - smooth(T_BURST, T_BURST + 0.12, t);
+    // 引爆前约 0.6s 的蓄力：亮度脉动越来越快、越来越猛，峰值冲破辉光阈值冒白，
+    // 星核也跟着一鼓一鼓地胀，「完全点亮」到「炸开」之间才有攒劲的张力而不是干等
+    const px = clamp01((t - (T_STAR + 0.25)) / (T_BURST - (T_STAR + 0.25)));
+    this.chargeA = px * px * (3 - 2 * px);
+    this.chargePhase = Math.PI * 2 * (0.9 * px + 1.3 * px * px);
+    const charge = 1 + this.chargeA * 0.32 * (0.5 + 0.5 * Math.sin(this.chargePhase));
+    this.uSolid.value = (1 - smooth(T_BURST, T_BURST + 0.12, t)) * charge;
     this.uStarI.value = smooth(T_BURST + 0.12, T_BURST + 0.46, t);
     this.uBurstT.value = t >= T_BURST ? t - T_BURST : 99;
 
@@ -1286,6 +1297,7 @@ class TreeInstance implements SceneInstance {
       this.uSolid.value = 0;
       this.uIgnite.value = 1;
       this.uSweepI.value = 0;
+      this.chargeA = 0;
       this.uBurstT.value = 99;
       this.uFlash.value = 0;
       this.spinGate = 1;
