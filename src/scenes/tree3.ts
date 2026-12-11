@@ -41,10 +41,11 @@ const SNOW_DELAY = 0;
 // 甩雪：旋转角速度超过 SHED_W0 才离心脱雪（慢拖和自转都甩不动），
 // 超出部分每 rad/s 按 SHED_RATE 的速度甩落，每单位雪量抛 SHED_EMIT 颗雪粒。
 // 下面这些默认值全部暴露在详情页右下角的调参面板里，可实时修改
-const SHED_W0 = 2.6;
+const SHED_W0 = 6;
 const SHED_RATE = 0.34;
-const SHED_EMIT = 4200;
-const SHED_POOL = 3000;
+const SHED_EMIT = 8000;
+// 池容量要接得住密度上限 15000 时一次全甩的在飞峰值（约 5000+），否则旧粒子会被中途回收
+const SHED_POOL = 6000;
 
 /** 高度比例 u(0 尖 → 1 底) 处的树表半径，含分层裙摆 */
 function surfaceRadius(u: number): number {
@@ -1320,9 +1321,9 @@ class TreeInstance implements SceneInstance {
     }> = [
       { key: 'delay', label: '积雪延迟', min: 0, max: 8, step: 0.1, digits: 1, unit: 's' },
       { key: 'span', label: '积满耗时', min: 5, max: 60, step: 1, digits: 0, unit: 's' },
-      { key: 'shedW0', label: '甩雪阈值', min: 1, max: 6, step: 0.1, digits: 1, unit: 'rad/s' },
+      { key: 'shedW0', label: '甩雪阈值', min: 1, max: 10, step: 0.1, digits: 1, unit: 'rad/s' },
       { key: 'shedRate', label: '甩落速率', min: 0.1, max: 1.2, step: 0.02, digits: 2, unit: '/(rad/s)' },
-      { key: 'shedEmit', label: '粒子密度', min: 200, max: 8000, step: 100, digits: 0, unit: '颗' },
+      { key: 'shedEmit', label: '粒子密度', min: 4000, max: 15000, step: 100, digits: 0, unit: '颗' },
     ];
     for (const r of rows) {
       const row = document.createElement('div');
