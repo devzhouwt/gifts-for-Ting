@@ -283,21 +283,24 @@ const STAR_F = /* glsl */ `
     float d = smin(sdStar5(q, 1.0, 0.58), length(q) - 0.42, 0.26);
     float body = smoothstep(0.06, -0.05, d);
 
-    // 卡通体积：贴边一道深琥珀描边，往里过渡到饱和金黄，再叠一块偏上的柔和高光。
+    // 卡通体积：贴边一道偏深的金色描边，往里过渡到暖黄，再叠一块偏上的柔和高光。
     // 平涂单色会读成 2D 贴纸，这三层叠在一起才有充气的鼓包感。
     float dm = -d;
     float edge = smoothstep(0.0, 0.09, dm);
     float dome = smoothstep(0.17, 0.44, dm);
-    vec3 plump = mix(vec3(0.42, 0.10, 0.01), vec3(0.80, 0.34, 0.03), edge);
-    plump = mix(plump, vec3(1.0, 0.72, 0.20), dome * 0.7);
+    vec3 plump = mix(vec3(0.58, 0.30, 0.05), vec3(0.96, 0.62, 0.14), edge);
+    plump = mix(plump, vec3(1.0, 0.86, 0.46), dome * 0.7);
     vec2 hq = q - vec2(-0.07, 0.18);
-    plump += vec3(1.0, 0.95, 0.80) * exp(-dot(hq, hq) * 40.0) * 0.75;
-    // 未点亮时整体压成一层冷色暗剪影
-    vec3 col = mix(vec3(0.30, 0.44, 0.42) * 0.022, plump, uIgnite);
+    plump += vec3(1.0, 0.96, 0.82) * exp(-dot(hq, hq) * 40.0) * 0.65;
+    // 灯从下方爬上来：把点亮进度按高度错开，先暖下缘，最后才轮到星尖，
+    // 不然会读成「前一秒全黑、下一秒全亮」
+    float up = clamp(q.y * 0.55 + 0.55, 0.0, 1.0);
+    float warm = clamp(uIgnite * 1.7 - up * 0.55, 0.0, 1.0);
+    vec3 col = mix(vec3(0.30, 0.44, 0.42) * 0.022, plump, warm);
 
     // 未点亮时只留一层很薄的贴身暗边，点亮后光晕才铺开
     float halo = exp(-max(d, 0.0) * mix(9.0, 6.0, uIgnite)) * (1.0 - body);
-    vec3 lit = col * body + vec3(1.0, 0.62, 0.16) * halo * 0.45 * uIgnite;
+    vec3 lit = col * body + vec3(1.0, 0.66, 0.22) * halo * 0.45 * uIgnite;
     float a = clamp(body + halo * 0.35 * uIgnite, 0.0, 1.0);
     gl_FragColor = vec4(lit * uGain, a);
   }
@@ -1218,9 +1221,9 @@ class TreeInstance implements SceneInstance {
     this.spotNdc.copy(this.uSpotW.value).project(this.camera);
     this.uSpotUv.value.set(this.spotNdc.x * 0.5 + 0.5, this.spotNdc.y * 0.5 + 0.5);
 
-    // 星冠：实体星核从出场第一帧就挂在树顶，只是暗着；灯珠爬到顶端才被点亮。
-    // 星爆后实体在 0.12s 内退干净，粒子从那之后才接上，两者不交叠
-    this.uIgnite.value = smooth(T_STAR, T_STAR + 0.45, t);
+    // 星冠：实体星核从出场第一帧就挂在树顶，只是暗着；灯珠爬到上半程就开始从下缘把它焐热，
+    // 最顶一颗到位时正式点亮。星爆后实体在 0.12s 内退干净，粒子从那之后才接上，两者不交叠
+    this.uIgnite.value = smooth(T_STAR - 1.15, T_STAR + 0.3, t);
     this.uSolid.value = 1 - smooth(T_BURST, T_BURST + 0.12, t);
     this.uStarI.value = smooth(T_BURST + 0.12, T_BURST + 0.46, t);
     this.uBurstT.value = t >= T_BURST ? t - T_BURST : 99;
