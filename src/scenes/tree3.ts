@@ -84,6 +84,27 @@ const SPARK_V = /* glsl */ `
   float waveAt(vec3 p, float soft) {
     return 1.0 - smoothstep(uWave, uWave + soft, distance(p, vec3(0.0, STAR_Y, 0.0)));
   }
+  // 积雪用的值噪声：让盖雪按空间成片，而不是每颗粒子各自散点变白
+  float shash(vec3 p) {
+    p = fract(p * 0.3183099 + vec3(0.71, 0.113, 0.419));
+    p *= 17.0;
+    return fract(p.x * p.y * p.z * (p.x + p.y + p.z));
+  }
+  float snoise(vec3 p) {
+    vec3 i = floor(p);
+    vec3 f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float n0 = shash(i);
+    float n1 = shash(i + vec3(1.0, 0.0, 0.0));
+    float n2 = shash(i + vec3(0.0, 1.0, 0.0));
+    float n3 = shash(i + vec3(1.0, 1.0, 0.0));
+    float n4 = shash(i + vec3(0.0, 0.0, 1.0));
+    float n5 = shash(i + vec3(1.0, 0.0, 1.0));
+    float n6 = shash(i + vec3(0.0, 1.0, 1.0));
+    float n7 = shash(i + vec3(1.0, 1.0, 1.0));
+    return mix(mix(mix(n0, n1, f.x), mix(n2, n3, f.x), f.y),
+               mix(mix(n4, n5, f.x), mix(n6, n7, f.x), f.y), f.z);
+  }
   void main() {
     vec3 p = position;
     float upness = clamp((p.y + 3.2) / 6.6, 0.0, 1.0);
@@ -125,12 +146,17 @@ const SPARK_V = /* glsl */ `
       darkF = waveAt(p, 3.0) * uReveal;
     }
 
-    // 积雪：uSnow 0→1，每颗针叶拿 aPhase 当积雪门槛，随阈值一到就被霜白盖住，
-    // 高处的枝先积上一点。盖住的颗粒在片元里压成安静的冷白
+    // 积雪：uSnow 0→1。连成片的块状积雪用空间噪声当门槛——噪声高的整片先盖住，
+    // 随雪量向外长、彼此连通；颗粒再带一点 aPhase 的随机粉雪撒在片外。
+    // 值噪声天然对比度低，先拉开再当门槛，否则片会被颗粒抖动淹没、只剩粉感。
+    // 高处的枝略微先积，盖住的颗粒胀大一点，雪才有厚度而不是染色
     float hsn = clamp((p.y - BASE_Y) / HEIGHT, 0.0, 1.0);
-    vSnow = smoothstep(aPhase * 0.8, aPhase * 0.8 + 0.2, uSnow * 1.12 - (1.0 - hsn) * 0.1);
+    float field = 0.62 * snoise(position * vec3(1.05, 0.85, 1.05)) + 0.38 * snoise(position * 2.6 + 7.31);
+    field = clamp(0.5 + (field - 0.5) * 1.7, 0.0, 1.0);
+    float gate = field * 0.82 + aPhase * 0.18;
+    vSnow = smoothstep(gate, gate + 0.1, uSnow * 1.3 - (1.0 - hsn) * 0.1);
 
-    gl_PointSize = min(aSize * puls * (1.0 + 1.3 * hot) * uProj / max(dist, 0.2), 110.0);
+    gl_PointSize = min(aSize * puls * (1.0 + 1.3 * hot + 0.4 * vSnow) * uProj / max(dist, 0.2), 110.0);
     gl_Position = projectionMatrix * mv;
 
     vColor = aColor * (1.0 - aTwinkle * 0.45 + aTwinkle * 0.9 * tw) * uGain * darkF
@@ -154,7 +180,7 @@ const SPARK_F = /* glsl */ `
     float a = core * core * core;
     a += pow(core, 9.0) * 1.6;
     // 积雪：盖住的针叶压成安静的冷白（uSnow 只挂在树冠材质上，灯串树干不受影响）
-    vec3 c = mix(vColor, vec3(0.72, 0.8, 0.92), vSnow * 0.82) * uBoost;
+    vec3 c = mix(vColor, vec3(0.74, 0.82, 0.93), vSnow * 0.88) * uBoost;
     gl_FragColor = vec4(c * a * vFade, a * vFade);
   }
 `;
