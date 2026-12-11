@@ -40,8 +40,8 @@ const SNOW_SPAN = 30;
 // 超出部分每 rad/s 按 SHED_RATE 的速度甩落，每单位雪量抛 SHED_EMIT 颗雪粒
 const SHED_W0 = 1.5;
 const SHED_RATE = 0.34;
-const SHED_EMIT = 700;
-const SHED_POOL = 1600;
+const SHED_EMIT = 4200;
+const SHED_POOL = 3000;
 
 /** 高度比例 u(0 尖 → 1 底) 处的树表半径，含分层裙摆 */
 function surfaceRadius(u: number): number {
@@ -1108,7 +1108,7 @@ class TreeInstance implements SceneInstance {
     const shedGeo = new THREE.BufferGeometry();
     const shedSize = new Float32Array(SHED_POOL);
     for (let i = 0; i < SHED_POOL; i++) {
-      shedSize[i] = range(0.028, 0.068);
+      shedSize[i] = range(0.03, 0.08);
       this.shedPos[i * 3 + 1] = -999;
     }
     shedGeo.setAttribute('position', new THREE.BufferAttribute(this.shedPos, 3).setUsage(THREE.DynamicDrawUsage));
