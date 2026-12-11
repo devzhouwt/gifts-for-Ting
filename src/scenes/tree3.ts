@@ -863,6 +863,7 @@ class TreeInstance implements SceneInstance {
   };
   private panel?: HTMLDivElement;
   private panelRead?: HTMLDivElement;
+  private panelTip?: HTMLDivElement;
   private panelTick = 0;
   // 甩雪：本帧的有效旋转角速度（dragW 取其绝对值，spinW 保留方向给切向抛速）+ CPU 粒子池
   private dragW = 0;
@@ -1316,6 +1317,37 @@ class TreeInstance implements SceneInstance {
     tip.style.cssText = 'color:#7fae98;font-size:10px;margin-bottom:6px;letter-spacing:.04em;';
     panel.appendChild(tip);
 
+    // 自定义悬停提示：原生 title 要等约 1s 且浏览器不可配；这里 150ms 即出。
+    // 仅鼠标触发（触屏点参数名展开行内说明），pointer-events:none 防止提示本身挡住悬停
+    const tooltip = document.createElement('div');
+    tooltip.style.cssText =
+      'position:fixed;z-index:70;display:none;pointer-events:none;max-width:232px;padding:7px 10px;' +
+      'border-radius:8px;background:rgba(8,12,10,.96);border:1px solid rgba(95,227,161,.4);' +
+      'color:#cfe8da;font:10.5px/1.55 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;' +
+      'box-shadow:0 4px 14px rgba(0,0,0,.5);';
+    // 必须挂在 body 上：面板的 backdrop-filter 会成为 fixed 后代的包含块，
+    // 挂在面板里坐标就变成面板相对坐标，浮层会飞出视口
+    document.body.appendChild(tooltip);
+    let tipTimer = 0;
+    const showTip = (rowEl: HTMLElement, text: string) => {
+      window.clearTimeout(tipTimer);
+      tipTimer = window.setTimeout(() => {
+        tooltip.textContent = text;
+        tooltip.style.display = 'block';
+        const rect = rowEl.getBoundingClientRect();
+        const w = tooltip.offsetWidth;
+        const h = tooltip.offsetHeight;
+        tooltip.style.left = Math.min(Math.max(rect.left, 8), innerWidth - w - 8) + 'px';
+        let top = rect.top - h - 6;
+        if (top < 8) top = rect.bottom + 6;
+        tooltip.style.top = top + 'px';
+      }, 150);
+    };
+    const hideTip = () => {
+      window.clearTimeout(tipTimer);
+      tooltip.style.display = 'none';
+    };
+
     const rows: Array<{
       key: keyof typeof P;
       label: string;
@@ -1381,7 +1413,6 @@ class TreeInstance implements SceneInstance {
     for (const r of rows) {
       const row = document.createElement('div');
       row.style.cssText = 'margin-bottom:5px;';
-      row.title = r.title;
       const head = document.createElement('div');
       head.style.cssText = 'display:flex;justify-content:space-between;gap:8px;';
       const name = document.createElement('span');
@@ -1401,13 +1432,18 @@ class TreeInstance implements SceneInstance {
         desc.style.display = open ? 'block' : 'none';
         name.style.color = open ? '#5fe3a1' : '';
       });
+      row.addEventListener('pointerenter', (e) => {
+        if (e.pointerType === 'mouse') showTip(row, r.title);
+      });
+      row.addEventListener('pointerleave', (e) => {
+        if (e.pointerType === 'mouse') hideTip();
+      });
       const input = document.createElement('input');
       input.type = 'range';
       input.min = String(r.min);
       input.max = String(r.max);
       input.step = String(r.step);
       input.value = String(P[r.key]);
-      input.title = r.title;
       input.style.cssText = 'width:100%;margin:2px 0 0;accent-color:#5fe3a1;height:14px;cursor:pointer;';
       input.addEventListener('input', () => {
         const v = Number(input.value);
@@ -1425,6 +1461,7 @@ class TreeInstance implements SceneInstance {
     document.body.appendChild(panel);
     this.panel = panel;
     this.panelRead = read;
+    this.panelTip = tooltip;
   }
 
   update(ctx: FrameCtx): void {
@@ -1701,6 +1738,7 @@ class TreeInstance implements SceneInstance {
 
   dispose(): void {
     this.panel?.remove();
+    this.panelTip?.remove();
     for (const o of this.owned) o.dispose();
     this.owned.length = 0;
     this.scene.clear();
