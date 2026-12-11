@@ -39,8 +39,9 @@ const SNOW_SPAN = 30;
 /** 积雪延迟：星核引爆后等多久开始积雪、甩雪停下后等多久恢复积雪，两处共用这一个参数 */
 const SNOW_DELAY = 0;
 // 甩雪：旋转角速度超过 SHED_W0 才离心脱雪（慢拖和自转都甩不动），
-// 超出部分每 rad/s 按 SHED_RATE 的速度甩落，每单位雪量抛 SHED_EMIT 颗雪粒
-const SHED_W0 = 1.5;
+// 超出部分每 rad/s 按 SHED_RATE 的速度甩落，每单位雪量抛 SHED_EMIT 颗雪粒。
+// 下面这些默认值全部暴露在详情页右下角的调参面板里，可实时修改
+const SHED_W0 = 2.6;
 const SHED_RATE = 0.34;
 const SHED_EMIT = 4200;
 const SHED_POOL = 3000;
@@ -849,8 +850,19 @@ class TreeInstance implements SceneInstance {
   private chargePhase = 0;
   private uSnow = { value: 0 };
   private snowOn = false;
-  // 积雪闸门：引爆时盖章一次、转速超过甩雪门槛期间每帧刷新，距盖章超过 SNOW_DELAY 才允许积雪
+  // 积雪闸门：引爆时盖章一次、转速超过甩雪门槛期间每帧刷新，距盖章超过 delay 才允许积雪
   private snowGateT = 0;
+  // 可调参数（详情页调参面板实时修改），默认值取上面的常量
+  private snowParams = {
+    delay: SNOW_DELAY,
+    span: SNOW_SPAN,
+    shedW0: SHED_W0,
+    shedRate: SHED_RATE,
+    shedEmit: SHED_EMIT,
+  };
+  private panel?: HTMLDivElement;
+  private panelRead?: HTMLDivElement;
+  private panelTick = 0;
   // 甩雪：本帧的有效旋转角速度 + CPU 粒子池
   private dragW = 0;
   private canopyPos: Float32Array = new Float32Array(0);
@@ -1274,16 +1286,89 @@ class TreeInstance implements SceneInstance {
     bg.renderOrder = -1000;
     this.owned.push(bgGeo, bgMat);
     this.scene.add(bg);
+
+    // 详情页（非缩略图）挂一个调参面板，缩略图不建
+    if (!thumb) this.buildPanel();
+  }
+
+  /** 详情页右下角的调参面板：积雪/甩雪参数实时可改，dispose 时移除 */
+  private buildPanel(): void {
+    const P = this.snowParams;
+    const panel = document.createElement('div');
+    panel.style.cssText =
+      'position:fixed;right:12px;bottom:12px;z-index:60;width:224px;padding:10px 12px 9px;' +
+      'border-radius:10px;background:rgba(8,12,10,.84);border:1px solid rgba(95,227,161,.3);' +
+      'color:#cfe8da;font:11px/1.6 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;' +
+      'user-select:none;-webkit-user-select:none;backdrop-filter:blur(6px);';
+    // 挡掉冒泡到 window 的指针事件，调滑块时树不跟着视差/旋转
+    panel.addEventListener('pointermove', (e) => e.stopPropagation());
+    panel.addEventListener('pointerdown', (e) => e.stopPropagation());
+
+    const title = document.createElement('div');
+    title.textContent = '积雪 · 甩雪 调参';
+    title.style.cssText = 'color:#5fe3a1;margin-bottom:6px;letter-spacing:.08em;';
+    panel.appendChild(title);
+
+    const rows: Array<{
+      key: keyof typeof P;
+      label: string;
+      min: number;
+      max: number;
+      step: number;
+      digits: number;
+      unit: string;
+    }> = [
+      { key: 'delay', label: '积雪延迟', min: 0, max: 8, step: 0.1, digits: 1, unit: 's' },
+      { key: 'span', label: '积满耗时', min: 5, max: 60, step: 1, digits: 0, unit: 's' },
+      { key: 'shedW0', label: '甩雪阈值', min: 1, max: 6, step: 0.1, digits: 1, unit: 'rad/s' },
+      { key: 'shedRate', label: '甩落速率', min: 0.1, max: 1.2, step: 0.02, digits: 2, unit: '/(rad/s)' },
+      { key: 'shedEmit', label: '粒子密度', min: 200, max: 8000, step: 100, digits: 0, unit: '颗' },
+    ];
+    for (const r of rows) {
+      const row = document.createElement('div');
+      row.style.cssText = 'margin-bottom:5px;';
+      const head = document.createElement('div');
+      head.style.cssText = 'display:flex;justify-content:space-between;gap:8px;';
+      const name = document.createElement('span');
+      name.textContent = r.label;
+      const val = document.createElement('span');
+      val.textContent = P[r.key].toFixed(r.digits) + ' ' + r.unit;
+      val.style.cssText = 'color:#8fb8a4;';
+      head.append(name, val);
+      const input = document.createElement('input');
+      input.type = 'range';
+      input.min = String(r.min);
+      input.max = String(r.max);
+      input.step = String(r.step);
+      input.value = String(P[r.key]);
+      input.style.cssText = 'width:100%;margin:2px 0 0;accent-color:#5fe3a1;height:14px;cursor:pointer;';
+      input.addEventListener('input', () => {
+        const v = Number(input.value);
+        if (!Number.isFinite(v)) return;
+        P[r.key] = v;
+        val.textContent = v.toFixed(r.digits) + ' ' + r.unit;
+      });
+      row.append(head, input);
+      panel.appendChild(row);
+    }
+    const read = document.createElement('div');
+    read.style.cssText =
+      'margin-top:2px;color:#8fb8a4;border-top:1px solid rgba(95,227,161,.18);padding-top:5px;';
+    panel.appendChild(read);
+    document.body.appendChild(panel);
+    this.panel = panel;
+    this.panelRead = read;
   }
 
   update(ctx: FrameCtx): void {
     this.t += ctx.dt * this.motion;
     this.uTime.value = this.t;
     // 积雪：星核引爆后就开始（调试期提前了起点），匀速积到 1。
-    // 小幅度拖拽完全不影响；转速超过甩雪门槛才算打断——甩雪进行中不积，
-    // 闸门被持续刷新，停下后还要再过 SNOW_DELAY 才恢复，已积的雪不重来
-    if (this.snowOn && this.dragW <= SHED_W0 && this.t - this.snowGateT >= SNOW_DELAY) {
-      this.uSnow.value = Math.min(1, this.uSnow.value + ctx.dt / SNOW_SPAN);
+    // 小幅度拖拽完全不影响；转速超过甩雪阈值才算打断——甩雪进行中不积，
+    // 闸门被持续刷新，停下后还要再过 delay 才恢复，已积的雪不重来
+    const P = this.snowParams;
+    if (this.snowOn && this.dragW <= P.shedW0 && this.t - this.snowGateT >= P.delay) {
+      this.uSnow.value = Math.min(1, this.uSnow.value + ctx.dt / P.span);
     }
     this.uProj.value = (ctx.height * 0.5) / Math.tan(((this.camera.fov * 0.5) * Math.PI) / 180);
     this.uRes.value.set(ctx.width, ctx.height);
@@ -1343,20 +1428,25 @@ class TreeInstance implements SceneInstance {
 
     // 甩雪：只有甩得够快积雪才离心脱落；甩掉的雪量按剩余雪量折算成飞出的雪粒，
     // 所以雪快甩光时只剩零星几颗，不会凭空喷雪
-    if (this.dragW > SHED_W0 && this.uSnow.value > 0.001) {
-      const rate = Math.min(1.15, (this.dragW - SHED_W0) * SHED_RATE);
+    if (this.dragW > P.shedW0 && this.uSnow.value > 0.001) {
+      const rate = Math.min(1.15, (this.dragW - P.shedW0) * P.shedRate);
       const before = this.uSnow.value;
       this.uSnow.value = Math.max(0, before - rate * ctx.dt);
-      this.shedAccum += rate * before * SHED_EMIT * ctx.dt;
+      this.shedAccum += rate * before * P.shedEmit * ctx.dt;
       const n = Math.floor(this.shedAccum);
       if (n > 0) {
         this.shedAccum -= n;
         this.spawnShed(n);
       }
     }
-    // 只要转速超过门槛就一直把闸门往后推，恢复积雪的延迟从最后一次快转算起
-    if (this.dragW > SHED_W0) this.snowGateT = this.t;
+    // 只要转速超过阈值就一直把闸门往后推，恢复积雪的延迟从最后一次快转算起
+    if (this.dragW > P.shedW0) this.snowGateT = this.t;
     this.pumpShed(ctx.dt);
+
+    // 面板读数：雪量 + 当前转速，节流到约 8 帧一次
+    if (this.panelRead && (this.panelTick++ & 7) === 0) {
+      this.panelRead.textContent = `雪量 ${Math.round(this.uSnow.value * 100)}% · 转速 ${this.dragW.toFixed(1)} rad/s`;
+    }
     this.world.position.y = Math.sin(this.t * 0.6) * 0.02;
 
     if (this.introOn) this.pumpIntro(ctx.dt);
@@ -1532,6 +1622,7 @@ class TreeInstance implements SceneInstance {
   }
 
   dispose(): void {
+    this.panel?.remove();
     for (const o of this.owned) o.dispose();
     this.owned.length = 0;
     this.scene.clear();
