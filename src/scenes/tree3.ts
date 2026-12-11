@@ -37,6 +37,12 @@ const STAR_PRE = 0.62;
 /** 积雪节奏：仪式放完进入稳定态后，闲置多久开始积、从开始到积满用多久 */
 const SNOW_IDLE = 10;
 const SNOW_SPAN = 30;
+// 甩雪：旋转角速度超过 SHED_W0 才离心脱雪（慢拖和自转都甩不动），
+// 超出部分每 rad/s 按 SHED_RATE 的速度甩落，每单位雪量抛 SHED_EMIT 颗雪粒
+const SHED_W0 = 1.5;
+const SHED_RATE = 0.34;
+const SHED_EMIT = 380;
+const SHED_POOL = 800;
 
 /** 高度比例 u(0 尖 → 1 底) 处的树表半径，含分层裙摆 */
 function surfaceRadius(u: number): number {
@@ -411,6 +417,32 @@ const SNOW_V = /* glsl */ `
     vA = edge * near * clamp(1.0 - (dist - 8.0) / 26.0, 0.25, 1.0) * (amb + rev * uReveal * 0.95 + core * 2.6 + halo * 1.0);
     vWarm = clamp(core * 1.6 + halo * 0.3, 0.0, 1.0);
     vSoft = aSeed.z;
+  }
+`;
+
+/* 甩雪：被旋转甩出的积雪，CPU 粒子池每帧写回位置和剩余寿命 */
+const SHED_V = /* glsl */ `
+  attribute float aSize;
+  attribute float aLife;
+  uniform float uProj;
+  varying float vA;
+  void main() {
+    vec4 mv = modelViewMatrix * vec4(position, 1.0);
+    float dist = -mv.z;
+    vA = aLife * aLife;
+    gl_PointSize = min(aSize * (0.55 + 0.45 * aLife) * uProj / max(dist, 0.3), 90.0);
+    gl_Position = projectionMatrix * mv;
+  }
+`;
+const SHED_F = /* glsl */ `
+  precision highp float;
+  varying float vA;
+  void main() {
+    vec2 d = gl_PointCoord - 0.5;
+    float r = length(d);
+    if (r > 0.5 || vA <= 0.004) discard;
+    float a = smoothstep(0.5, 0.06, r) * vA;
+    gl_FragColor = vec4(vec3(0.84, 0.91, 1.0) * a * 0.95, a * 0.95);
   }
 `;
 
@@ -819,6 +851,20 @@ class TreeInstance implements SceneInstance {
   private lastAct = 0;
   private lastPx = 0;
   private lastPy = 0;
+  // 甩雪：本帧的有效旋转角速度 + CPU 粒子池
+  private dragW = 0;
+  private canopyPos: Float32Array = new Float32Array(0);
+  private canopyOuter: Uint32Array | null = null;
+  private shedPos = new Float32Array(SHED_POOL * 3);
+  private shedVel = new Float32Array(SHED_POOL * 3);
+  private shedLife = new Float32Array(SHED_POOL);
+  private shedSpan = new Float32Array(SHED_POOL);
+  private shedHead = 0;
+  private shedAccum = 0;
+  private shedLive = 0;
+  private shedPosAttr?: THREE.BufferAttribute;
+  private shedLifeAttr?: THREE.BufferAttribute;
+  private shedScratch = new THREE.Vector3();
 
   private world = new THREE.Group();
   private spin = new THREE.Group();
@@ -910,7 +956,19 @@ class TreeInstance implements SceneInstance {
     // 积雪只盖树冠：树冠材质换上共享的 uSnow，灯串和树干保持出厂的 0
     const canopyMat = spark(1, 1);
     canopyMat.uniforms.uSnow = this.uSnow;
-    add(buildCanopy(Math.max(900, Math.round(26000 * s))), canopyMat, this.spin);
+    const canopyGeo = buildCanopy(Math.max(900, Math.round(26000 * s)));
+    add(canopyGeo, canopyMat, this.spin);
+    // 甩雪粒子要从树冠表面随机起飞，留一份本地坐标；
+    // 只挑外层表面（水平半径靠外）的点，从内部起飞的会被亮树冠吞掉看不见
+    const canopyAttr = canopyGeo.getAttribute('position') as THREE.BufferAttribute;
+    this.canopyPos = canopyAttr.array as Float32Array;
+    const outer: number[] = [];
+    for (let i = 0; i < canopyAttr.count; i++) {
+      const x = this.canopyPos[i * 3];
+      const z = this.canopyPos[i * 3 + 2];
+      if (x * x + z * z > 1.7) outer.push(i);
+    }
+    if (outer.length > 50) this.canopyOuter = new Uint32Array(outer);
     add(buildGarland(Math.max(120, Math.round(1250 * Math.min(1, s * 2.2)))), spark(1.6, 1), this.spin);
     add(buildTrunk(Math.max(60, Math.round(420 * s))), spark(1, 1), this.spin);
     this.starMat = spark(this.starBoost, 0, this.uStarI);
@@ -1049,6 +1107,30 @@ class TreeInstance implements SceneInstance {
     });
     this.owned.push(snow.geo, snowMat);
     this.scene.add(new THREE.Points(snow.geo, snowMat));
+
+    /* 甩雪粒子池：拖拽甩动时积雪从这里抛出，世界坐标每帧写回 */
+    const shedGeo = new THREE.BufferGeometry();
+    const shedSize = new Float32Array(SHED_POOL);
+    for (let i = 0; i < SHED_POOL; i++) {
+      shedSize[i] = range(0.028, 0.068);
+      this.shedPos[i * 3 + 1] = -999;
+    }
+    shedGeo.setAttribute('position', new THREE.BufferAttribute(this.shedPos, 3).setUsage(THREE.DynamicDrawUsage));
+    shedGeo.setAttribute('aLife', new THREE.BufferAttribute(new Float32Array(SHED_POOL), 1).setUsage(THREE.DynamicDrawUsage));
+    shedGeo.setAttribute('aSize', new THREE.BufferAttribute(shedSize, 1));
+    shedGeo.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0, 0), 50);
+    this.shedPosAttr = shedGeo.getAttribute('position') as THREE.BufferAttribute;
+    this.shedLifeAttr = shedGeo.getAttribute('aLife') as THREE.BufferAttribute;
+    const shedMat = new THREE.ShaderMaterial({
+      uniforms: { uProj: this.uProj },
+      vertexShader: SHED_V,
+      fragmentShader: SHED_F,
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    this.owned.push(shedGeo, shedMat);
+    this.scene.add(new THREE.Points(shedGeo, shedMat));
 
     /* 上升余烬 */
     const emberMat = new THREE.ShaderMaterial({
@@ -1198,7 +1280,7 @@ class TreeInstance implements SceneInstance {
     this.t += ctx.dt * this.motion;
     this.uTime.value = this.t;
     // 积雪计时：任何指针操作都刷新闲置计时；仪式放完后闲置够 SNOW_IDLE 才开始积，
-    // SNOW_SPAN 秒匀速积满，之后不再变多，已积的雪也不消
+    // SNOW_SPAN 秒匀速积满，之后不再变多；拖拽甩得快会把已积的雪甩掉
     if (ctx.active) {
       const inp = ctx.input;
       if (inp.down || inp.dx !== 0 || inp.dy !== 0 || inp.px !== this.lastPx || inp.py !== this.lastPy) this.lastAct = this.t;
@@ -1229,10 +1311,12 @@ class TreeInstance implements SceneInstance {
         const dyaw = inp.dx * 0.0058;
         this.yaw += dyaw;
         this.yawVel = dyaw / Math.max(ctx.dt, 1 / 240) * 0.45;
+        this.dragW = Math.abs(dyaw) / Math.max(ctx.dt, 1 / 240);
         this.pitchTarget = Math.max(-0.42, Math.min(0.5, this.pitchTarget + inp.dy * 0.0038));
       } else {
         this.yaw += this.yawVel * ctx.dt * 3.2;
         this.yawVel *= Math.pow(0.05, ctx.dt);
+        this.dragW = Math.abs(this.yawVel) * 3.2;
         // 自转和卡片同档，否则从卡片点进全屏会像是停了
         this.yaw += ctx.dt * 0.125 * this.motion * this.spinGate;
       }
@@ -1249,6 +1333,7 @@ class TreeInstance implements SceneInstance {
       this.camera.lookAt(this.camX * 0.22, 0.12, 0);
     } else {
       // 缩略图：固定小俯角 + 缓慢自转，不做交互
+      this.dragW = 0;
       this.yaw += ctx.dt * 0.12 * this.motion * this.spinGate;
       this.pitch += (-0.05 - this.pitch) * Math.min(1, ctx.dt * 3);
       this.world.rotation.x = this.pitch;
@@ -1260,6 +1345,21 @@ class TreeInstance implements SceneInstance {
     }
 
     this.spin.rotation.y = this.yaw;
+
+    // 甩雪：只有甩得够快积雪才离心脱落；甩掉的雪量按剩余雪量折算成飞出的雪粒，
+    // 所以雪快甩光时只剩零星几颗，不会凭空喷雪
+    if (this.dragW > SHED_W0 && this.uSnow.value > 0.001) {
+      const rate = Math.min(1.15, (this.dragW - SHED_W0) * SHED_RATE);
+      const before = this.uSnow.value;
+      this.uSnow.value = Math.max(0, before - rate * ctx.dt);
+      this.shedAccum += rate * before * SHED_EMIT * ctx.dt;
+      const n = Math.floor(this.shedAccum);
+      if (n > 0) {
+        this.shedAccum -= n;
+        this.spawnShed(n);
+      }
+    }
+    this.pumpShed(ctx.dt);
     this.world.position.y = Math.sin(this.t * 0.6) * 0.02;
 
     if (this.introOn) this.pumpIntro(ctx.dt);
@@ -1281,6 +1381,71 @@ class TreeInstance implements SceneInstance {
     // 粒子星辉的过冲闪光挪到接手那一刻，凝实阶段它本来就该压着
     const si = smooth(T_BURST, T_BURST + 0.5, this.introT);
     this.starMat.uniforms.uBoost.value = this.starBoost * (1 + 1.4 * Math.sin(Math.PI * si));
+  }
+
+  /** 从树冠表面随机挑点抛出 n 颗雪粒：初速 = 树面在该点的真实线速度（切向）+ 向外/向上的散布 */
+  private spawnShed(n: number): void {
+    const attr = this.shedLifeAttr;
+    if (!attr || this.canopyPos.length === 0) return;
+    this.spin.updateWorldMatrix(true, false);
+    const m = this.spin.matrixWorld;
+    const v = this.shedScratch;
+    const pos = this.shedPos;
+    const vel = this.shedVel;
+    const life = attr.array as Float32Array;
+    const src = this.canopyPos;
+    const outer = this.canopyOuter;
+    const count = outer ? outer.length : src.length / 3;
+    // 线速度压一档并封顶：太快会散成满屏看不见的小点，要留在树附近才读得出「雪被甩下来」
+    const w = Math.min(this.dragW, 6) * 0.45;
+    for (let k = 0; k < n; k++) {
+      const i = this.shedHead;
+      if (this.shedLife[i] <= 0) this.shedLive++;
+      this.shedHead = (this.shedHead + 1) % SHED_POOL;
+      const idx = outer ? outer[Math.floor(rnd() * count)] : Math.floor(rnd() * count);
+      const p = idx * 3;
+      v.set(src[p], src[p + 1], src[p + 2]).applyMatrix4(m);
+      const j = i * 3;
+      pos[j] = v.x;
+      pos[j + 1] = v.y;
+      pos[j + 2] = v.z;
+      vel[j] = v.z * w + v.x * range(0.06, 0.4) + range(-0.2, 0.2);
+      vel[j + 1] = range(0.2, 0.95);
+      vel[j + 2] = -v.x * w + v.z * range(0.06, 0.4) + range(-0.2, 0.2);
+      this.shedSpan[i] = range(0.7, 1.4);
+      this.shedLife[i] = this.shedSpan[i];
+      life[i] = 1;
+    }
+    this.shedPosAttr!.needsUpdate = true;
+    attr.needsUpdate = true;
+  }
+
+  private pumpShed(dt: number): void {
+    if (this.shedLive === 0) return;
+    const pos = this.shedPos;
+    const vel = this.shedVel;
+    const life = this.shedLifeAttr!.array as Float32Array;
+    const damp = Math.pow(0.78, dt);
+    for (let i = 0; i < SHED_POOL; i++) {
+      if (this.shedLife[i] <= 0) continue;
+      this.shedLife[i] -= dt;
+      const j = i * 3;
+      if (this.shedLife[i] <= 0) {
+        life[i] = 0;
+        pos[j + 1] = -999;
+        this.shedLive--;
+        continue;
+      }
+      vel[j] *= damp;
+      vel[j + 1] = vel[j + 1] * damp - 3.1 * dt;
+      vel[j + 2] *= damp;
+      pos[j] += vel[j] * dt;
+      pos[j + 1] += vel[j + 1] * dt;
+      pos[j + 2] += vel[j + 2] * dt;
+      life[i] = Math.min(1, this.shedLife[i] / this.shedSpan[i]);
+    }
+    this.shedPosAttr!.needsUpdate = true;
+    this.shedLifeAttr!.needsUpdate = true;
   }
 
   private pumpIntro(dt: number): void {
