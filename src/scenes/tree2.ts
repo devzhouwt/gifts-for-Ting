@@ -295,13 +295,14 @@ const STAR_F = /* glsl */ `
 
     // 灯珠是绕着树一圈圈转上来的：uSweepDir 是星面上指向当前灯珠的方向。
     // 被扫到的一侧更亮、灯转走后暗回去，高光也贴着灯绕，而不是钉死在一个角上。
-    vec2 nq = q / max(length(q), 0.22);
-    float facing = dot(nq, uSweepDir);
-    float sweep = smoothstep(-0.45, 0.9, facing);
+    // 亮暗用沿该方向的线性投影，不用星面角度：角度在星心附近变化快得多，
+    // 过渡带会被压进星中心读成一条硬分界线；线性投影的过渡带整个星面等宽
+    float fq = dot(q, uSweepDir);
+    float sweep = smoothstep(-0.6, 1.0, fq);
     float dirI = sweep * uSweepI;
     vec2 hq = q - uSweepDir * 0.3;
     plump *= 1.0 - 0.32 * uSweepI + 0.5 * dirI;
-    plump += vec3(1.0, 0.92, 0.66) * exp(-dot(hq, hq) * 20.0) * (0.14 + 0.5 * dirI);
+    plump += vec3(1.0, 0.92, 0.66) * exp(-dot(hq, hq) * 15.0) * (0.14 + 0.5 * dirI);
 
     // 整体亮度仍随灯珠爬升抬升，但暖区不按高度排队，而是灯扫到哪就亮到哪
     float warm = clamp(uIgnite * 1.25 - 0.18 + dirI * 0.55, 0.0, 1.0);
