@@ -1255,12 +1255,13 @@ class TreeInstance implements SceneInstance {
     sd.x += (tx / tl - sd.x) * sk;
     sd.y += (ty / tl - sd.y) * sk;
     sd.normalize();
-    // 方向光只在灯珠接近星冠时存在，点亮完成后收掉，让星核最终整体亮起来
-    this.uSweepI.value = smooth(0.52, 0.8, beam) * (1 - smooth(T_STAR + 0.05, T_STAR + 0.55, t));
+    // 方向光等灯珠爬近树冠才出现（太早的话星隔着半棵树就开始左右明暗），点亮完成后收掉，
+    // 让星核最终整体亮起来
+    this.uSweepI.value = smooth(0.72, 0.9, beam) * (1 - smooth(T_STAR + 0.05, T_STAR + 0.55, t));
 
-    // 星冠：实体星核从出场第一帧就挂在树顶，只是暗着；灯珠爬到上半程就开始从下缘把它焐热，
+    // 星冠：实体星核从出场第一帧就挂在树顶，只是暗着；灯珠爬近树冠才开始把它焐热，
     // 最顶一颗到位时正式点亮。星爆后实体在 0.12s 内退干净，粒子从那之后才接上，两者不交叠
-    this.uIgnite.value = smooth(T_STAR - 1.15, T_STAR + 0.3, t);
+    this.uIgnite.value = smooth(T_STAR - 0.7, T_STAR + 0.2, t);
     this.uSolid.value = 1 - smooth(T_BURST, T_BURST + 0.12, t);
     this.uStarI.value = smooth(T_BURST + 0.12, T_BURST + 0.46, t);
     this.uBurstT.value = t >= T_BURST ? t - T_BURST : 99;
