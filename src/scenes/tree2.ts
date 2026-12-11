@@ -259,6 +259,8 @@ const STAR_F = /* glsl */ `
   precision highp float;
   uniform float uGain;
   uniform float uIgnite;
+  uniform vec2 uSweepDir;
+  uniform float uSweepI;
   varying vec2 vUv;
   float sdStar5(vec2 p, float r, float rf) {
     const vec2 k1 = vec2(0.809016994375, -0.587785252292);
@@ -283,24 +285,31 @@ const STAR_F = /* glsl */ `
     float d = smin(sdStar5(q, 1.0, 0.58), length(q) - 0.42, 0.26);
     float body = smoothstep(0.06, -0.05, d);
 
-    // 卡通体积：贴边一道偏深的金色描边，往里过渡到暖黄，再叠一块偏上的柔和高光。
-    // 平涂单色会读成 2D 贴纸，这三层叠在一起才有充气的鼓包感。
+    // 卡通体积：贴边一道偏深的金色描边，往里过渡到暖黄，再叠柔和高光。
+    // 平涂单色会读成 2D 贴纸，这几层叠在一起才有充气的鼓包感。
     float dm = -d;
     float edge = smoothstep(0.0, 0.09, dm);
     float dome = smoothstep(0.17, 0.44, dm);
-    vec3 plump = mix(vec3(0.58, 0.30, 0.05), vec3(0.96, 0.62, 0.14), edge);
-    plump = mix(plump, vec3(1.0, 0.86, 0.46), dome * 0.7);
-    vec2 hq = q - vec2(-0.07, 0.18);
-    plump += vec3(1.0, 0.96, 0.82) * exp(-dot(hq, hq) * 40.0) * 0.65;
-    // 灯从下方爬上来：把点亮进度按高度错开，先暖下缘，最后才轮到星尖，
-    // 不然会读成「前一秒全黑、下一秒全亮」
-    float up = clamp(q.y * 0.55 + 0.55, 0.0, 1.0);
-    float warm = clamp(uIgnite * 1.7 - up * 0.55, 0.0, 1.0);
+    vec3 plump = mix(vec3(0.58, 0.32, 0.07), vec3(0.98, 0.66, 0.17), edge);
+    plump = mix(plump, vec3(1.0, 0.87, 0.48), dome * 0.7);
+
+    // 灯珠是绕着树一圈圈转上来的：uSweepDir 是星面上指向当前灯珠的方向。
+    // 被扫到的一侧更亮、灯转走后暗回去，高光也贴着灯绕，而不是钉死在一个角上。
+    vec2 nq = q / max(length(q), 0.22);
+    float facing = dot(nq, uSweepDir);
+    float sweep = smoothstep(-0.45, 0.9, facing);
+    float dirI = sweep * uSweepI;
+    vec2 hq = q - uSweepDir * 0.3;
+    plump *= 1.0 - 0.32 * uSweepI + 0.5 * dirI;
+    plump += vec3(1.0, 0.92, 0.66) * exp(-dot(hq, hq) * 20.0) * (0.14 + 0.5 * dirI);
+
+    // 整体亮度仍随灯珠爬升抬升，但暖区不按高度排队，而是灯扫到哪就亮到哪
+    float warm = clamp(uIgnite * 1.25 - 0.18 + dirI * 0.55, 0.0, 1.0);
     vec3 col = mix(vec3(0.30, 0.44, 0.42) * 0.022, plump, warm);
 
-    // 未点亮时只留一层很薄的贴身暗边，点亮后光晕才铺开
+    // 未点亮时只留一层很薄的贴身暗边，点亮后光晕才铺开，并且偏向灯所在的一侧
     float halo = exp(-max(d, 0.0) * mix(9.0, 6.0, uIgnite)) * (1.0 - body);
-    vec3 lit = col * body + vec3(1.0, 0.66, 0.22) * halo * 0.45 * uIgnite;
+    vec3 lit = col * body + vec3(1.0, 0.72, 0.26) * halo * 0.45 * uIgnite * (0.45 + 0.55 * sweep);
     float a = clamp(body + halo * 0.35 * uIgnite, 0.0, 1.0);
     gl_FragColor = vec4(lit * uGain, a);
   }
@@ -759,6 +768,8 @@ class TreeInstance implements SceneInstance {
   private introT = 0;
   private spinGate = 1;
   private spotLocal = new THREE.Vector3();
+  private uSweepDir = { value: new THREE.Vector2(0, -1) };
+  private uSweepI = { value: 0 };
 
   private world = new THREE.Group();
   private spin = new THREE.Group();
@@ -796,6 +807,7 @@ class TreeInstance implements SceneInstance {
       this.uStarI.value = 0;
       this.uSolid.value = 1;
       this.uIgnite.value = 0;
+      this.uSweepI.value = 0;
       this.uSpotI.value = 0;
       this.spinGate = 0;
     }
@@ -855,7 +867,12 @@ class TreeInstance implements SceneInstance {
     /* 星冠实体（SDF 五角星）与星爆局部光晕 */
     const starGeo = new THREE.PlaneGeometry(2.1, 2.1);
     const starBodyMat = new THREE.ShaderMaterial({
-      uniforms: { uGain: this.uSolid, uIgnite: this.uIgnite },
+      uniforms: {
+        uGain: this.uSolid,
+        uIgnite: this.uIgnite,
+        uSweepDir: this.uSweepDir,
+        uSweepI: this.uSweepI,
+      },
       vertexShader: PLANE_V,
       fragmentShader: STAR_F,
       transparent: true,
@@ -1221,6 +1238,21 @@ class TreeInstance implements SceneInstance {
     this.spotNdc.copy(this.uSpotW.value).project(this.camera);
     this.uSpotUv.value.set(this.spotNdc.x * 0.5 + 0.5, this.spotNdc.y * 0.5 + 0.5);
 
+    // 灯串是螺旋着往上爬的，星核表面也有一束光跟着绕：相位随灯珠的爬升推进，
+    // 被扫到的一侧更亮、灯转走后暗回去。方向略偏下，毕竟灯是从树冠下方上来的
+    const sweepAng = Math.min(1, beam) * Math.PI * 2 * 2.2;
+    const tx = Math.cos(sweepAng);
+    const ty = Math.sin(sweepAng) - 0.35;
+    const tl = Math.hypot(tx, ty) || 1;
+    // 方向做一次低通，星面不跟着数值跳变
+    const sk = 1 - Math.exp(-dt * 12);
+    const sd = this.uSweepDir.value;
+    sd.x += (tx / tl - sd.x) * sk;
+    sd.y += (ty / tl - sd.y) * sk;
+    sd.normalize();
+    // 方向光只在灯珠接近星冠时存在，点亮完成后收掉，让星核最终整体亮起来
+    this.uSweepI.value = smooth(0.52, 0.8, beam) * (1 - smooth(T_STAR + 0.05, T_STAR + 0.55, t));
+
     // 星冠：实体星核从出场第一帧就挂在树顶，只是暗着；灯珠爬到上半程就开始从下缘把它焐热，
     // 最顶一颗到位时正式点亮。星爆后实体在 0.12s 内退干净，粒子从那之后才接上，两者不交叠
     this.uIgnite.value = smooth(T_STAR - 1.15, T_STAR + 0.3, t);
@@ -1246,6 +1278,7 @@ class TreeInstance implements SceneInstance {
       this.uStarI.value = 1;
       this.uSolid.value = 0;
       this.uIgnite.value = 1;
+      this.uSweepI.value = 0;
       this.uBurstT.value = 99;
       this.uFlash.value = 0;
       this.spinGate = 1;
