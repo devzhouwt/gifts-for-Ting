@@ -864,8 +864,9 @@ class TreeInstance implements SceneInstance {
   private panel?: HTMLDivElement;
   private panelRead?: HTMLDivElement;
   private panelTick = 0;
-  // 甩雪：本帧的有效旋转角速度 + CPU 粒子池
+  // 甩雪：本帧的有效旋转角速度（dragW 取其绝对值，spinW 保留方向给切向抛速）+ CPU 粒子池
   private dragW = 0;
+  private spinW = 0;
   private canopyPos: Float32Array = new Float32Array(0);
   private canopyOuter: Uint32Array | null = null;
   private shedPos = new Float32Array(SHED_POOL * 3);
@@ -1395,12 +1396,14 @@ class TreeInstance implements SceneInstance {
         // 最后一次 pointermove 和 pointerup 之间常隔着一帧 dx=0，只看最后一帧会直接停死
         const inst = dyaw / Math.max(ctx.dt, 1 / 240) * 0.45;
         this.yawVel += (inst - this.yawVel) * Math.min(1, ctx.dt * 14);
-        this.dragW = Math.abs(dyaw) / Math.max(ctx.dt, 1 / 240);
+        this.spinW = dyaw / Math.max(ctx.dt, 1 / 240);
+        this.dragW = Math.abs(this.spinW);
         this.pitchTarget = Math.max(-0.42, Math.min(0.5, this.pitchTarget + inp.dy * 0.0038));
       } else {
         this.yaw += this.yawVel * ctx.dt * 3.2;
         this.yawVel *= Math.pow(0.05, ctx.dt);
-        this.dragW = Math.abs(this.yawVel) * 3.2;
+        this.spinW = this.yawVel * 3.2;
+        this.dragW = Math.abs(this.spinW);
         // 自转和卡片同档，否则从卡片点进全屏会像是停了
         this.yaw += ctx.dt * 0.125 * this.motion * this.spinGate;
       }
@@ -1487,8 +1490,14 @@ class TreeInstance implements SceneInstance {
     const src = this.canopyPos;
     const outer = this.canopyOuter;
     const count = outer ? outer.length : src.length / 3;
-    // 线速度封顶：够快、看得见成股甩出去，但别快到散成满屏小点
-    const w = Math.min(this.dragW, 9) * 0.62;
+    // 树随俯仰倾斜后自转轴不再是竖直的（scene→world 倾斜→spin 自转），
+    // 切向抛速必须沿真实轴 (0, cosθ, sinθ) 且带旋转方向的正负号：
+    // 按竖直轴+固定正方向抛，倾斜时一半树面迎着雪粒扫下来，那半边的雪会
+    // 贴着亮树冠被吞掉，另一半却干净脱离——左右密度随俯仰角翻转
+    const tilt = this.world.rotation.x;
+    const ct = Math.cos(tilt);
+    const st = Math.sin(tilt);
+    const w = Math.min(Math.abs(this.spinW), 9) * 0.62 * (this.spinW < 0 ? -1 : 1);
     for (let k = 0; k < n; k++) {
       const i = this.shedHead;
       if (this.shedLife[i] <= 0) this.shedLive++;
@@ -1500,9 +1509,9 @@ class TreeInstance implements SceneInstance {
       pos[j] = v.x;
       pos[j + 1] = v.y;
       pos[j + 2] = v.z;
-      vel[j] = v.z * w + v.x * range(0.12, 0.55) + range(-0.25, 0.25);
-      vel[j + 1] = range(0.25, 1.3);
-      vel[j + 2] = -v.x * w + v.z * range(0.12, 0.55) + range(-0.25, 0.25);
+      vel[j] = w * (ct * v.z - st * v.y) + v.x * range(0.12, 0.55) + range(-0.25, 0.25);
+      vel[j + 1] = w * (st * v.x) + range(0.25, 1.3);
+      vel[j + 2] = w * (-ct * v.x) + v.z * range(0.12, 0.55) + range(-0.25, 0.25);
       this.shedSpan[i] = range(0.8, 1.5);
       this.shedLife[i] = this.shedSpan[i];
       life[i] = 1;
