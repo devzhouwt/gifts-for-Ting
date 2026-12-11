@@ -1229,6 +1229,7 @@ export const christmasTree: ParticleScene = {
     subtitle: '暗夜荧光 · 灯串与飘雪',
     accent: '#5fe3a1',
     hint: '按住拖动可以旋转 · 移动鼠标画面会跟着动',
+    hintTouch: '按住拖动可以旋转 · 画面会跟着手指走',
     intro: T_END - 0.5,
   },
   create: (q) => new TreeInstance(q),

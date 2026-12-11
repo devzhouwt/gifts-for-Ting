@@ -201,6 +201,8 @@ body {
   inset: 0;
   z-index: 2;
   --accent: #5fe3a1;
+  /* 手机/平板上把按住拖动留给场景旋转，别让浏览器抢去做滚动/下拉刷新 */
+  touch-action: none;
 }
 .detail__chrome {
   position: absolute;

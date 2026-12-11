@@ -108,6 +108,8 @@ export class Stage {
   private lastX = 0;
   private lastY = 0;
   private pointerInside = false;
+  /** 正在拖拽的指针 id；多点触控只认这一根，其余手指不推进拖拽 */
+  private inputPointerId: number | null = null;
 
   constructor(canvas: HTMLCanvasElement) {
     this.renderer = new THREE.WebGLRenderer({
@@ -303,8 +305,14 @@ export class Stage {
     addEventListener('pointermove', (e) => {
       // 缺坐标的合成事件（自动化注入等）会让 dx 变成 NaN 永久污染 yaw，直接丢弃
       if (!Number.isFinite(e.clientX + e.clientY)) return;
-      // 按住时移动却检测不到按键，说明 up 已经丢了（比如在窗口外松开），就地松开
-      if (this.input.down && e.buttons === 0) this.input.down = false;
+      // 鼠标移动却没按键，说明 up 已经丢了（比如在窗口外松开），就地松开。
+      // 不看 pointerId：鼠标只有一只，还能顺带解救被触摸卡住的状态
+      if (this.input.down && e.pointerType === 'mouse' && e.buttons === 0) {
+        this.input.down = false;
+        this.inputPointerId = null;
+      }
+      // 多点触控：只听正在拖的那根手指，其他手指不动拖拽也不动视差
+      if (this.input.down && e.pointerId !== this.inputPointerId) return;
       const p = this.toLocal(e.clientX, e.clientY);
       if (this.input.down) {
         this.input.dx += e.clientX - this.lastX;
@@ -319,8 +327,11 @@ export class Stage {
 
     addEventListener('pointerdown', (e) => {
       if (!this.inputEl) return;
+      // 已经有一根手指/鼠标在拖，第二根不接管（否则 lastX 跳变，树会抽搐一下）
+      if (this.input.down) return;
       if (!this.inputEl.contains(e.target as Node)) return;
       this.input.down = true;
+      this.inputPointerId = e.pointerId;
       this.lastX = e.clientX;
       this.lastY = e.clientY;
       // 捕获指针：就算在窗口外松开，pointerup 也会送回本元素，down 不会卡在 true
@@ -331,8 +342,11 @@ export class Stage {
       }
     });
 
-    const release = () => {
+    const release = (e?: PointerEvent) => {
+      // 抬起的是另一根手指时不算松手，正在拖的那根还没抬
+      if (e && this.inputPointerId !== null && e.pointerId !== this.inputPointerId) return;
       this.input.down = false;
+      this.inputPointerId = null;
     };
     addEventListener('pointerup', release);
     addEventListener('pointercancel', release);

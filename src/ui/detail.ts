@@ -7,6 +7,8 @@ import { goGallery } from './router';
 const SLOT = 'detail';
 const OPEN_S = 0.56;
 const CLOSE_S = 0.42;
+/** 触屏设备（手机/平板）没有 hover 也没有 Esc，操作提示换成对应的说法 */
+const COARSE_POINTER = matchMedia('(pointer: coarse)').matches;
 
 const easeOut = (x: number) => 1 - Math.pow(1 - x, 3);
 const easeInOut = (x: number) => (x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2);
@@ -84,7 +86,9 @@ export class Detail {
 
     this.titleEl.textContent = scene.meta.title;
     this.subEl.textContent = scene.meta.subtitle;
-    this.hintEl.textContent = `${scene.meta.hint} · Esc 返回`;
+    this.hintEl.textContent = COARSE_POINTER
+      ? `${scene.meta.hintTouch ?? scene.meta.hint} · 点左上角返回`
+      : `${scene.meta.hint} · Esc 返回`;
     this.el.style.setProperty('--accent', scene.meta.accent);
 
     this.stage.addSlot(SLOT, scene, detailQualityName(), {

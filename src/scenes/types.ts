@@ -38,6 +38,8 @@ export interface SceneMeta {
   accent: string;
   /** 详情页的操作提示 */
   hint: string;
+  /** 触屏设备的操作提示（缺省回落到 hint） */
+  hintTouch?: string;
   /** 全屏出场仪式时长（秒），期间先只放画面，不显示界面文字 */
   intro?: number;
 }
