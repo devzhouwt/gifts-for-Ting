@@ -1307,15 +1307,33 @@ class TreeInstance implements SceneInstance {
     panel.addEventListener('pointermove', (e) => e.stopPropagation());
     panel.addEventListener('pointerdown', (e) => e.stopPropagation());
 
+    // 标题栏可点击折叠：面板常驻右下角会挡住画面，收起后只剩一行标题胶囊
+    const headRow = document.createElement('div');
+    headRow.style.cssText =
+      'display:flex;align-items:center;justify-content:space-between;cursor:pointer;' +
+      'margin-bottom:2px;letter-spacing:.08em;';
     const title = document.createElement('div');
     title.textContent = '积雪 · 甩雪 调参';
-    title.style.cssText = 'color:#5fe3a1;margin-bottom:2px;letter-spacing:.08em;';
-    panel.appendChild(title);
-    // 触屏没有悬停，桌面有原生 tooltip：两种设备都能看到参数含义
+    title.style.cssText = 'color:#5fe3a1;';
+    const arrow = document.createElement('span');
+    arrow.textContent = '▾';
+    arrow.style.cssText = 'color:#7fae98;font-size:10px;transition:transform .25s ease;';
+    headRow.append(title, arrow);
+    panel.appendChild(headRow);
+    const content = document.createElement('div');
+    panel.appendChild(content);
+    headRow.addEventListener('click', () => {
+      const open = content.style.display === 'none';
+      content.style.display = open ? 'block' : 'none';
+      arrow.style.transform = open ? '' : 'rotate(-90deg)';
+      // 收起时行都消失，行上的 pointerleave 不再触发，悬着的浮层要手动关掉
+      if (!open) hideTip();
+    });
+    // 触屏没有悬停（点参数名展开行内说明），桌面悬停出快速浮层
     const tip = document.createElement('div');
     tip.textContent = '悬停或点参数名看说明';
     tip.style.cssText = 'color:#7fae98;font-size:10px;margin-bottom:6px;letter-spacing:.04em;';
-    panel.appendChild(tip);
+    content.appendChild(tip);
 
     // 自定义悬停提示：原生 title 要等约 1s 且浏览器不可配；这里 150ms 即出。
     // 仅鼠标触发（触屏点参数名展开行内说明），pointer-events:none 防止提示本身挡住悬停
@@ -1452,12 +1470,12 @@ class TreeInstance implements SceneInstance {
         val.textContent = v.toFixed(r.digits) + ' ' + r.unit;
       });
       row.append(head, input, desc);
-      panel.appendChild(row);
+      content.appendChild(row);
     }
     const read = document.createElement('div');
     read.style.cssText =
       'margin-top:2px;color:#8fb8a4;border-top:1px solid rgba(95,227,161,.18);padding-top:5px;';
-    panel.appendChild(read);
+    content.appendChild(read);
     document.body.appendChild(panel);
     this.panel = panel;
     this.panelRead = read;
