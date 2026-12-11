@@ -38,6 +38,10 @@ body {
   color: var(--text);
   font: 15px/1.7 -apple-system, "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
   -webkit-font-smoothing: antialiased;
+  /* 拖动画面旋转时不能顺带选中提示文字，整个页面也没有需要选中的内容 */
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
 }
 
 /* 全站唯一的画布：位于 DOM 之下，卡片窗口处透明透出 */

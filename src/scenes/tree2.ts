@@ -180,7 +180,7 @@ const BULB_V = /* glsl */ `
     float vary = 0.78 + 0.44 * fract(aPhase * 5.31);
     float bri = on * (1.0 + (4.0 + 4.0 * fract(aPhase * 2.17)) * pop) * (0.82 + 0.18 * tw) * vary;
 
-    gl_PointSize = min(aSize * (1.0 + 0.9 * pop) * uProj / max(dist, 0.2), 260.0);
+    gl_PointSize = min(aSize * (1.0 + 0.55 * pop) * uProj / max(dist, 0.2), 190.0);
     gl_Position = projectionMatrix * mv;
     vColor = aColor * bri;
     vFade = clamp(1.0 - (dist - uRef) * 0.085, 0.6, 1.12);
@@ -196,9 +196,10 @@ const BULB_F = /* glsl */ `
     vec2 d = gl_PointCoord - 0.5;
     float r = length(d);
     if (r > 0.5) discard;
-    float core = 1.0 - smoothstep(0.05, 0.5, r);
-    float halo = 1.0 - smoothstep(0.0, 0.5, r);
-    float a = pow(core, 3.0) * 1.6 + pow(halo, 2.5) * 0.3;
+    // 可见光斑只留紧贴灯珠的一小圈：真正照亮树身和雪花的是 uSpot/wake 那一套，不受这里影响
+    float core = 1.0 - smoothstep(0.04, 0.32, r);
+    float halo = 1.0 - smoothstep(0.0, 0.4, r);
+    float a = pow(core, 3.0) * 1.6 + pow(halo, 3.4) * 0.12;
     vec3 c = vColor * uBoost * a * vFade;
     gl_FragColor = vec4(c, a * vFade);
   }
@@ -1092,10 +1093,11 @@ class TreeInstance implements SceneInstance {
             float sp = exp(-dot(f, f) * 44.0) * (0.22 + 0.85 * tw);
             c += vec3(0.62, 0.76, 1.0) * sp * (0.35 + 0.65 * smoothstep(0.15, 0.9, uv.y));
           }
-          // 灯珠把紧挨着它的那一小片夜空照亮，范围要收住，否则整屏像起雾
+          // 灯珠把紧挨着它的那一小片夜空照亮，范围要收住，否则整屏像起雾。
+          // 这层只是背景底光，照亮树身和雪花的是雪花/针叶自己的 uSpot 项，收紧它不影响照明范围
           vec2 sg = (uv - uSpotUv) * vec2(uRes.x / max(uRes.y, 1.0), 1.0);
-          float pool = exp(-dot(sg, sg) * 26.0);
-          gl_FragColor = vec4(c * uReveal + vec3(0.075, 0.063, 0.047) * pool * uSpotI, 1.0);
+          float pool = exp(-dot(sg, sg) * 100.0);
+          gl_FragColor = vec4(c * uReveal + vec3(0.048, 0.040, 0.030) * pool * uSpotI, 1.0);
         }
       `,
       depthTest: false,
