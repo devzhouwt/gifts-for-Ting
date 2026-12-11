@@ -301,6 +301,10 @@ export class Stage {
 
   bindEvents(): void {
     addEventListener('pointermove', (e) => {
+      // 缺坐标的合成事件（自动化注入等）会让 dx 变成 NaN 永久污染 yaw，直接丢弃
+      if (!Number.isFinite(e.clientX + e.clientY)) return;
+      // 按住时移动却检测不到按键，说明 up 已经丢了（比如在窗口外松开），就地松开
+      if (this.input.down && e.buttons === 0) this.input.down = false;
       const p = this.toLocal(e.clientX, e.clientY);
       if (this.input.down) {
         this.input.dx += e.clientX - this.lastX;
@@ -319,6 +323,12 @@ export class Stage {
       this.input.down = true;
       this.lastX = e.clientX;
       this.lastY = e.clientY;
+      // 捕获指针：就算在窗口外松开，pointerup 也会送回本元素，down 不会卡在 true
+      try {
+        this.inputEl.setPointerCapture(e.pointerId);
+      } catch {
+        /* 指针已经释放 */
+      }
     });
 
     const release = () => {

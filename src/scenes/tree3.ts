@@ -1390,7 +1390,10 @@ class TreeInstance implements SceneInstance {
       if (inp.down) {
         const dyaw = inp.dx * 0.0058;
         this.yaw += dyaw;
-        this.yawVel = dyaw / Math.max(ctx.dt, 1 / 240) * 0.45;
+        // 惯性取最近约 70ms 的平均角速度而不是松手前最后一帧：
+        // 最后一次 pointermove 和 pointerup 之间常隔着一帧 dx=0，只看最后一帧会直接停死
+        const inst = dyaw / Math.max(ctx.dt, 1 / 240) * 0.45;
+        this.yawVel += (inst - this.yawVel) * Math.min(1, ctx.dt * 14);
         this.dragW = Math.abs(dyaw) / Math.max(ctx.dt, 1 / 240);
         this.pitchTarget = Math.max(-0.42, Math.min(0.5, this.pitchTarget + inp.dy * 0.0038));
       } else {
