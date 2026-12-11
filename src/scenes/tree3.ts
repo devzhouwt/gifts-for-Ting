@@ -1571,8 +1571,13 @@ class TreeInstance implements SceneInstance {
     const grow = this.introOn ? 0.94 + 0.06 * spring : 1;
     // 星核比满尺寸收两档，星爆把整个星冠推放到满尺寸
     const expand = this.introOn ? STAR_PRE + (1 - STAR_PRE) * smooth(T_BURST, T_BURST + 0.32, this.introT) : 1;
-    // 蓄力期星核跟着亮度脉动一鼓一鼓，跟灯珠共享同一相位，鼓到最胀的那一下正好引爆
-    const swell = this.introOn ? 1 + 0.1 * this.chargeA * (0.5 + 0.5 * Math.sin(this.chargePhase)) : 1;
+    // 蓄力期星核跟着亮度脉动一鼓一鼓，跟灯珠共享同一相位，鼓到最胀的那一下正好引爆。
+    // 引爆后 chargeA/相位冻结在峰值，swell 必须在引爆后半秒内泄回 1：
+    // 否则这 9% 的鼓胀要撑到仪式收尾（introOn=false）才瞬间归位，星体无解释地缩一下
+    const swellDamp = 1 - smooth(T_BURST, T_BURST + 0.6, this.introT);
+    const swell = this.introOn
+      ? 1 + 0.1 * this.chargeA * (0.5 + 0.5 * Math.sin(this.chargePhase)) * swellDamp
+      : 1;
     this.star.scale.setScalar(grow * expand * settle * swell);
     // 粒子星辉的过冲闪光挪到接手那一刻，凝实阶段它本来就该压着
     const si = smooth(T_BURST, T_BURST + 0.5, this.introT);
