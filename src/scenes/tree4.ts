@@ -302,22 +302,27 @@ const FLASH_F = /* glsl */ `
 /* ---------------- 阶段三：驯鹿车（粒子剪影，不接树的光照 uniform，自成一个体系） ----------------
    点位由 sleigh-team-v2.png 经 OpenCV 采样生成（src/scenes/sleighData.ts），
    每点自带原图颜色：圣诞老人红大衣白胡子、鹿棕身金角、红橇金轨。
-   aExtra: x=铃铛闪光强度，y=起伏幅度（奔跑颠簸 + 落地后的呼吸浮动共用） */
+   运动全部是刚体的（升降 + 绕队形中心的微小俯仰，所有点同一相位）：
+   任何点间相对位移都会让剪影像水波/丝带一样扭曲，人物只能整体动不能形变。
+   aGlint: 铃铛闪光强度 */
 const SLEIGH_V = /* glsl */ `
   attribute vec3 aColor;
   attribute float aSize;
-  attribute vec2 aExtra;
+  attribute float aGlint;
   uniform float uTime;
   uniform float uProj;
   uniform float uGallop;
   uniform float uGlow;
   varying vec3 vColor;
   void main() {
-    vec2 p = position.xy;
-    p.y += sin(uTime * 2.3 + position.x * 1.9 + position.y * 1.3) * 0.055 * aExtra.y * uGallop;
-    p.y += sin(uTime * 0.85 + position.x * 0.7) * 0.04 * aExtra.y * (1.0 - uGallop);
+    vec2 rel = position.xy - vec2(0.0, 0.35);
+    float ang = sin(uTime * 2.1) * 0.022 * uGallop + sin(uTime * 0.85) * 0.012 * (1.0 - uGallop);
+    float ca = cos(ang);
+    float sa = sin(ang);
+    vec2 p = vec2(0.0, 0.35) + vec2(rel.x * ca - rel.y * sa, rel.x * sa + rel.y * ca);
+    p.y += sin(uTime * 2.0) * 0.028 * uGallop + sin(uTime * 0.85 + 1.7) * 0.02 * (1.0 - uGallop);
     vec4 mv = modelViewMatrix * vec4(p, position.z, 1.0);
-    float glint = 1.0 + 1.6 * pow(max(sin(uTime * 1.7 + position.x * 3.1 + position.y * 2.3), 0.0), 8.0) * aExtra.x;
+    float glint = 1.0 + 1.6 * pow(max(sin(uTime * 1.7 + position.x * 3.1 + position.y * 2.3), 0.0), 8.0) * aGlint;
     vColor = aColor * uGlow * glint;
     gl_PointSize = min(aSize * uProj / max(-mv.z, 0.2), 60.0);
     gl_Position = projectionMatrix * mv;
@@ -916,20 +921,20 @@ function buildSleighFormation(): THREE.BufferGeometry {
       (SLEIGH_RGB[i * 3 + 2] / 255) * m,
     );
     siz.push(0.095 * range(0.85, 1.18) * (edge ? 1.15 : 1));
-    ext.push(0, 1);
+    ext.push(0);
   }
   // 挽具铃铛（金色小连通块检测出的位置）：加大加亮做周期闪光
   for (const [bx, by] of SLEIGH_BELLS) {
     pos.push(bx, by, 0.01);
     col.push(1.3, 1.05, 0.45);
     siz.push(0.13);
-    ext.push(1, 1);
+    ext.push(1);
   }
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
   g.setAttribute('aColor', new THREE.Float32BufferAttribute(col, 3));
   g.setAttribute('aSize', new THREE.Float32BufferAttribute(siz, 1));
-  g.setAttribute('aExtra', new THREE.Float32BufferAttribute(ext, 2));
+  g.setAttribute('aGlint', new THREE.Float32BufferAttribute(ext, 1));
   g.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0.4, 0), 12);
   return g;
 }
