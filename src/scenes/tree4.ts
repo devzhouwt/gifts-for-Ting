@@ -5,7 +5,7 @@
 import * as THREE from 'three';
 import { motionOf, reducedMotion, type Quality } from '../core/quality';
 import type { FrameCtx, ParticleScene, SceneInstance } from './types';
-import { SLEIGH_BELLS, SLEIGH_EDGE, SLEIGH_RGB, SLEIGH_XY } from './sleighData';
+import { SLEIGH_BELLS, SLEIGH_EDGE, SLEIGH_RIG, SLEIGH_RGB, SLEIGH_XY } from './sleighData';
 
 /* ---------------- 树形参数 ---------------- */
 const TIP_Y = 3.35;
@@ -302,24 +302,39 @@ const FLASH_F = /* glsl */ `
 /* ---------------- 阶段三：驯鹿车（粒子剪影，不接树的光照 uniform，自成一个体系） ----------------
    点位由 sleigh-team-v2.png 经 OpenCV 采样生成（src/scenes/sleighData.ts），
    每点自带原图颜色：圣诞老人红大衣白胡子、鹿棕身金角、红橇金轨。
-   运动全部是刚体的（升降 + 绕队形中心的微小俯仰，所有点同一相位）：
-   任何点间相对位移都会让剪影像水波/丝带一样扭曲，人物只能整体动不能形变。
+   整体运动是刚体的（升降 + 绕队形中心的微小俯仰，所有点同一相位）：
+   身体任何点间相对位移都会让剪影像水波/丝带一样扭曲，人物只能整体动不能形变。
+   在刚体之前叠加两类语义部件动画（只动部件不动身体）：
+   鹿腿绕髋关节摆动（飞行时奔跑，落地时转到站立姿态），缰绳两端钉住、中段呼吸下垂。
    aGlint: 铃铛闪光强度 */
 const SLEIGH_V = /* glsl */ `
   attribute vec3 aColor;
   attribute float aSize;
   attribute float aGlint;
+  attribute vec4 aRigA;   // 髋轴 xy / 落地转角 / 摆幅（缰绳点全 0）
+  attribute vec4 aRigB;   // 摆相 / 类型（0 普通 1 腿 2 缰绳）/ 沿绳 u / 0
   uniform float uTime;
   uniform float uProj;
   uniform float uGallop;
   uniform float uGlow;
   varying vec3 vColor;
   void main() {
-    vec2 rel = position.xy - vec2(0.0, 0.35);
-    float ang = sin(uTime * 2.1) * 0.022 * uGallop + sin(uTime * 0.85) * 0.012 * (1.0 - uGallop);
-    float ca = cos(ang);
-    float sa = sin(ang);
-    vec2 p = vec2(0.0, 0.35) + vec2(rel.x * ca - rel.y * sa, rel.x * sa + rel.y * ca);
+    vec2 p = position.xy;
+    if (aRigB.y > 0.5 && aRigB.y < 1.5) {
+      float swing = sin(uTime * 7.0 + aRigB.x) * aRigA.w * uGallop;
+      float ang = aRigA.z * (1.0 - uGallop) + swing;
+      vec2 rel = p - aRigA.xy;
+      float ca = cos(ang);
+      float sa = sin(ang);
+      p = aRigA.xy + vec2(rel.x * ca - rel.y * sa, rel.x * sa + rel.y * ca);
+    } else if (aRigB.y > 1.5) {
+      p.y -= (0.05 + 0.04 * sin(uTime * 1.9)) * sin(3.1416 * aRigB.z) * (0.35 + 0.65 * uGallop);
+    }
+    vec2 rel2 = p - vec2(0.0, 0.35);
+    float ang2 = sin(uTime * 2.1) * 0.022 * uGallop + sin(uTime * 0.85) * 0.012 * (1.0 - uGallop);
+    float ca2 = cos(ang2);
+    float sa2 = sin(ang2);
+    p = vec2(0.0, 0.35) + vec2(rel2.x * ca2 - rel2.y * sa2, rel2.x * sa2 + rel2.y * ca2);
     p.y += sin(uTime * 2.0) * 0.028 * uGallop + sin(uTime * 0.85 + 1.7) * 0.02 * (1.0 - uGallop);
     vec4 mv = modelViewMatrix * vec4(p, position.z, 1.0);
     float glint = 1.0 + 1.6 * pow(max(sin(uTime * 1.7 + position.x * 3.1 + position.y * 2.3), 0.0), 8.0) * aGlint;
@@ -904,13 +919,16 @@ const POOF_POOL = 160;
 const SANTA_WAIT = 0.6;   // 触发后先停半拍再入场
 const SANTA_FLY = 6.6;    // 飞行降落时长
 // 点位来自 sleighData.ts（sleigh-team-v2.png 采样）：队形坐标 x 向右（鼻朝 +X）、
-// y 向上、地面接触线 -0.82、全宽 7.6；每点带原图颜色，轮廓带提亮
+// y 向上、地面接触线 -0.82、全宽 7.6；每点带原图颜色，轮廓带提亮；
+// SLEIGH_RIG 每点 8 槽（×1000）：[髋轴x, 髋轴y, 落地转角, 摆幅, 摆相, 类型, 沿绳u, 0]
 function buildSleighFormation(): THREE.BufferGeometry {
   const n = SLEIGH_EDGE.length;
   const pos: number[] = [];
   const col: number[] = [];
   const siz: number[] = [];
   const ext: number[] = [];
+  const rigA: number[] = [];
+  const rigB: number[] = [];
   for (let i = 0; i < n; i++) {
     const edge = SLEIGH_EDGE[i] === 1;
     const m = (edge ? 1.4 : 1.0) * range(0.85, 1.2) * 1.3;
@@ -922,6 +940,9 @@ function buildSleighFormation(): THREE.BufferGeometry {
     );
     siz.push(0.095 * range(0.85, 1.18) * (edge ? 1.15 : 1));
     ext.push(0);
+    const k = i * 8;
+    rigA.push(SLEIGH_RIG[k] / 1000, SLEIGH_RIG[k + 1] / 1000, SLEIGH_RIG[k + 2] / 1000, SLEIGH_RIG[k + 3] / 1000);
+    rigB.push(SLEIGH_RIG[k + 4] / 1000, SLEIGH_RIG[k + 5] / 1000, SLEIGH_RIG[k + 6] / 1000, 0);
   }
   // 挽具铃铛（金色小连通块检测出的位置）：加大加亮做周期闪光
   for (const [bx, by] of SLEIGH_BELLS) {
@@ -929,12 +950,16 @@ function buildSleighFormation(): THREE.BufferGeometry {
     col.push(1.3, 1.05, 0.45);
     siz.push(0.13);
     ext.push(1);
+    rigA.push(0, 0, 0, 0);
+    rigB.push(0, 0, 0, 0);
   }
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
   g.setAttribute('aColor', new THREE.Float32BufferAttribute(col, 3));
   g.setAttribute('aSize', new THREE.Float32BufferAttribute(siz, 1));
   g.setAttribute('aGlint', new THREE.Float32BufferAttribute(ext, 1));
+  g.setAttribute('aRigA', new THREE.Float32BufferAttribute(rigA, 4));
+  g.setAttribute('aRigB', new THREE.Float32BufferAttribute(rigB, 4));
   g.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0.4, 0), 12);
   return g;
 }
