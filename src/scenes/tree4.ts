@@ -945,6 +945,7 @@ function buildBurst(n: number): THREE.BufferGeometry {
 const POOF_POOL = 160;
 const SANTA_WAIT = 0.6;   // 触发后先停半拍再入场
 const SANTA_FLY = 6.6;    // 飞行降落时长
+const SANTA_FLARE = 0.09; // 触地拉飘的抬头角（rad），落地弹簧从这个角回正
 // 点位来自 sleighData.ts（sleigh-team-v2.png 采样）：队形坐标 x 向右（鼻朝 +X）、
 // y 向上、地面接触线 -0.82、全宽 7.6；每点带原图颜色，轮廓带提亮；
 // SLEIGH_RIG 每点 8 槽（×1000）：[髋轴x, 髋轴y, 落地转角, 摆幅, 摆相, 类型, 沿绳u, 刚体]
@@ -2093,7 +2094,7 @@ class TreeInstance implements SceneInstance {
     if (this.poofA) this.poofA.needsUpdate = true;
     this.santaLanded = false;
     // 减少动态偏好：不做全程飞行，直接落到地面
-    this.santaT = reducedMotion ? SANTA_WAIT + SANTA_FLY : 0;
+    this.santaT = reducedMotion ? SANTA_WAIT + SANTA_FLY + 2 : 0;
   }
 
   private quad(a: THREE.Vector3, b: THREE.Vector3, c: THREE.Vector3, t: number, out: THREE.Vector3): void {
@@ -2133,11 +2134,13 @@ class TreeInstance implements SceneInstance {
       }
       this.sleighTan.sub(this.sleighTan2);
       const ang = Math.atan2(this.sleighTan.y, this.sleighTan.x);
-      // 俯冲姿态随航迹切线倾斜，落地前拉平
-      const flatten = q > 0.86 ? Math.max(0, 1 - (q - 0.86) / 0.14) : 1;
-      g.rotation.z = ang * 0.5 * flatten;
+      // 俯冲姿态随航迹切线倾斜；临触地拉飘改成微微抬头，
+      // 剩下的回正不在这里拧，交给触地后的落地弹簧，避免"头朝下突然转平"的定格感
+      const flare = q > 0.75 ? Math.min(1, (q - 0.75) / 0.17) : 0;
+      g.rotation.z = ang * 0.5 * (1 - flare) + SANTA_FLARE * flare;
       g.position.copy(this.sleighPos);
-      u.uGallop.value = q > 0.88 ? Math.max(0, 1 - (q - 0.88) / 0.12) : 1;
+      // 腿一直跑到触地，落地后再收势（滑行中还在跑几步）
+      u.uGallop.value = 1;
       // 加色粒子互相不遮挡：从树后穿越时压暗当假遮挡
       const behind =
         this.sleighPos.z < -2.3 &&
@@ -2150,14 +2153,23 @@ class TreeInstance implements SceneInstance {
     } else {
       if (!this.santaLanded) {
         this.santaLanded = true;
-        g.position.set(path.e.x, path.e.y, path.e.z);
-        g.rotation.z = 0;
         this.poofBurst();
       }
-      u.uGallop.value = 0;
+      // 落地缓冲：触地时带着微微抬头和小幅下坠，阻尼弹簧回正；同时向前滑行减速，
+      // 腿再跑 0.7s 才收势站立——触地即冻结会像摔定格
+      const s = Math.max(0, tf - SANTA_FLY);
+      const decay = Math.exp(-4.5 * s);
+      const sc = g.scale.x;
+      g.rotation.z = SANTA_FLARE * decay * Math.cos(8 * s);
+      g.position.set(
+        path.e.x + 0.9 * sc * (1 - Math.exp(-3 * s)) / 3,
+        path.e.y - 0.09 * sc * decay * Math.sin(8 * s),
+        path.e.z,
+      );
+      u.uGallop.value = Math.max(0, 1 - s / 0.7);
       u.uGlow.value = 1;
       if (this.sleighPoolMat) {
-        this.sleighPoolMat.uniforms.uI.value = Math.min(1, (tf - SANTA_FLY) / 0.6);
+        this.sleighPoolMat.uniforms.uI.value = Math.min(1, s / 0.6);
       }
     }
   }
