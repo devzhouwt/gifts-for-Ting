@@ -5,7 +5,7 @@
 import * as THREE from 'three';
 import { motionOf, reducedMotion, type Quality } from '../core/quality';
 import type { FrameCtx, ParticleScene, SceneInstance } from './types';
-import { SLEIGH_BELLS, SLEIGH_EDGE, SLEIGH_RIG, SLEIGH_RGB, SLEIGH_XY } from './sleighData';
+import { SLEIGH_BELLS, SLEIGH_EDGE, SLEIGH_RIG, SLEIGH_RGB, SLEIGH_SPLIT, SLEIGH_XY } from './sleighData';
 
 /* ---------------- 树形参数 ---------------- */
 const TIP_Y = 3.35;
@@ -302,40 +302,67 @@ const FLASH_F = /* glsl */ `
 /* ---------------- 阶段三：驯鹿车（粒子剪影，不接树的光照 uniform，自成一个体系） ----------------
    点位由 sleigh-team-v2.png 经 OpenCV 采样生成（src/scenes/sleighData.ts），
    每点自带原图颜色：圣诞老人红大衣白胡子、鹿棕身金角、红橇金轨。
-   整体运动是刚体的（升降 + 绕队形中心的微小俯仰，所有点同一相位）：
-   身体任何点间相对位移都会让剪影像水波/丝带一样扭曲，人物只能整体动不能形变。
-   在刚体之前叠加两类语义部件动画（只动部件不动身体）：
-   鹿腿绕髋关节摆动（飞行时奔跑，落地时转到站立姿态），缰绳两端钉住、中段呼吸下垂。
+   两个刚体（橇+圣诞老人 / 鹿队）各自起伏俯仰、相位错开：拖在后面的橇甩得更凶，
+   领头的鹿更稳——相对角度一眼可见，读出"两节车用绳子连着"而不是一块铁板。
+   刚体内部依旧不许点间相对位移（否则像水波/丝带扭曲）；形变只允许在语义部件：
+   腿绕髋摆动，缰绳两端各随所属刚体、中间按 u 混合并呼吸下垂。
    aGlint: 铃铛闪光强度 */
 const SLEIGH_V = /* glsl */ `
   attribute vec3 aColor;
   attribute float aSize;
   attribute float aGlint;
-  attribute vec4 aRigA;   // 髋轴 xy / 落地转角 / 摆幅（缰绳点全 0）
-  attribute vec4 aRigB;   // 摆相 / 类型（0 普通 1 腿 2 缰绳）/ 沿绳 u / 0
+  attribute vec4 aRigA;   // 腿：髋轴 xy / 落地转角 / 摆幅；缰绳：u=0 端刚体 / u=1 端刚体 / 0 / 0
+  attribute vec4 aRigB;   // 腿摆相 / 类型（0 普通 1 腿 2 缰绳）/ 沿绳 u / 刚体（1 橇 2 鹿）
   uniform float uTime;
   uniform float uProj;
   uniform float uGallop;
   uniform float uGlow;
   varying vec3 vColor;
+  // 雪橇（后车）：拖着甩，俯仰和起伏都比鹿大，相位滞后
+  vec2 sleighBody(vec2 p) {
+    float ph = uTime * 1.9 - 1.1;
+    float ang = sin(ph) * 0.045 * uGallop + sin(uTime * 0.85 - 0.5) * 0.013 * (1.0 - uGallop);
+    vec2 c = vec2(-2.3, 0.15);
+    vec2 rel = p - c;
+    float ca = cos(ang);
+    float sa = sin(ang);
+    vec2 q = c + vec2(rel.x * ca - rel.y * sa, rel.x * sa + rel.y * ca);
+    q.y += sin(ph) * 0.05 * uGallop + sin(uTime * 0.85 - 0.2) * 0.016 * (1.0 - uGallop);
+    return q;
+  }
+  // 鹿队（前车）：领头的更稳，相位在前
+  vec2 deerBody(vec2 p) {
+    float ang = sin(uTime * 1.9 + 0.9) * 0.028 * uGallop + sin(uTime * 0.85 + 0.35) * 0.011 * (1.0 - uGallop);
+    vec2 c = vec2(1.6, 0.4);
+    vec2 rel = p - c;
+    float ca = cos(ang);
+    float sa = sin(ang);
+    vec2 q = c + vec2(rel.x * ca - rel.y * sa, rel.x * sa + rel.y * ca);
+    q.y += sin(uTime * 1.9 + 0.4) * 0.042 * uGallop + sin(uTime * 0.85 + 0.9) * 0.014 * (1.0 - uGallop);
+    return q;
+  }
   void main() {
     vec2 p = position.xy;
-    if (aRigB.y > 0.5 && aRigB.y < 1.5) {
+    float kind = aRigB.y;
+    if (kind > 0.5 && kind < 1.5) {
       float swing = sin(uTime * 7.0 + aRigB.x) * aRigA.w * uGallop;
       float ang = aRigA.z * (1.0 - uGallop) + swing;
       vec2 rel = p - aRigA.xy;
       float ca = cos(ang);
       float sa = sin(ang);
       p = aRigA.xy + vec2(rel.x * ca - rel.y * sa, rel.x * sa + rel.y * ca);
-    } else if (aRigB.y > 1.5) {
-      p.y -= (0.05 + 0.04 * sin(uTime * 1.9)) * sin(3.1416 * aRigB.z) * (0.35 + 0.65 * uGallop);
     }
-    vec2 rel2 = p - vec2(0.0, 0.35);
-    float ang2 = sin(uTime * 2.1) * 0.022 * uGallop + sin(uTime * 0.85) * 0.012 * (1.0 - uGallop);
-    float ca2 = cos(ang2);
-    float sa2 = sin(ang2);
-    p = vec2(0.0, 0.35) + vec2(rel2.x * ca2 - rel2.y * sa2, rel2.x * sa2 + rel2.y * ca2);
-    p.y += sin(uTime * 2.0) * 0.028 * uGallop + sin(uTime * 0.85 + 1.7) * 0.02 * (1.0 - uGallop);
+    if (kind > 1.5) {
+      // 缰绳：两端各跟所属刚体，中间按 u 混合，再叠中段下垂
+      float w0 = step(1.5, aRigA.x);
+      float w1 = step(1.5, aRigA.y);
+      vec2 d0 = mix(sleighBody(p), deerBody(p), w0) - p;
+      vec2 d1 = mix(sleighBody(p), deerBody(p), w1) - p;
+      p += mix(d0, d1, aRigB.z);
+      p.y -= (0.05 + 0.04 * sin(uTime * 1.9)) * sin(3.1416 * aRigB.z) * (0.35 + 0.65 * uGallop);
+    } else {
+      p = aRigB.w < 1.5 ? sleighBody(p) : deerBody(p);
+    }
     vec4 mv = modelViewMatrix * vec4(p, position.z, 1.0);
     float glint = 1.0 + 1.6 * pow(max(sin(uTime * 1.7 + position.x * 3.1 + position.y * 2.3), 0.0), 8.0) * aGlint;
     vColor = aColor * uGlow * glint;
@@ -920,7 +947,8 @@ const SANTA_WAIT = 0.6;   // 触发后先停半拍再入场
 const SANTA_FLY = 6.6;    // 飞行降落时长
 // 点位来自 sleighData.ts（sleigh-team-v2.png 采样）：队形坐标 x 向右（鼻朝 +X）、
 // y 向上、地面接触线 -0.82、全宽 7.6；每点带原图颜色，轮廓带提亮；
-// SLEIGH_RIG 每点 8 槽（×1000）：[髋轴x, 髋轴y, 落地转角, 摆幅, 摆相, 类型, 沿绳u, 0]
+// SLEIGH_RIG 每点 8 槽（×1000）：[髋轴x, 髋轴y, 落地转角, 摆幅, 摆相, 类型, 沿绳u, 刚体]
+// （缰绳的刚体槽为 0，两端所属刚体记在髋轴槽）；SLEIGH_SPLIT 为橇/鹿两组刚体的分割线
 function buildSleighFormation(): THREE.BufferGeometry {
   const n = SLEIGH_EDGE.length;
   const pos: number[] = [];
@@ -942,7 +970,7 @@ function buildSleighFormation(): THREE.BufferGeometry {
     ext.push(0);
     const k = i * 8;
     rigA.push(SLEIGH_RIG[k] / 1000, SLEIGH_RIG[k + 1] / 1000, SLEIGH_RIG[k + 2] / 1000, SLEIGH_RIG[k + 3] / 1000);
-    rigB.push(SLEIGH_RIG[k + 4] / 1000, SLEIGH_RIG[k + 5] / 1000, SLEIGH_RIG[k + 6] / 1000, 0);
+    rigB.push(SLEIGH_RIG[k + 4] / 1000, SLEIGH_RIG[k + 5] / 1000, SLEIGH_RIG[k + 6] / 1000, SLEIGH_RIG[k + 7] / 1000);
   }
   // 挽具铃铛（金色小连通块检测出的位置）：加大加亮做周期闪光
   for (const [bx, by] of SLEIGH_BELLS) {
@@ -951,7 +979,7 @@ function buildSleighFormation(): THREE.BufferGeometry {
     siz.push(0.13);
     ext.push(1);
     rigA.push(0, 0, 0, 0);
-    rigB.push(0, 0, 0, 0);
+    rigB.push(0, 0, 0, bx < SLEIGH_SPLIT ? 1 : 2);
   }
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
