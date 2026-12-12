@@ -322,7 +322,7 @@ const SLEIGH_V = /* glsl */ `
   vec2 sleighBody(vec2 p) {
     float ph = uTime * 1.9 - 1.1;
     float ang = sin(ph) * 0.045 * uGallop + sin(uTime * 0.85 - 0.5) * 0.013 * (1.0 - uGallop);
-    vec2 c = vec2(-2.3, 0.15);
+    vec2 c = vec2(-2.42, 0.22);
     vec2 rel = p - c;
     float ca = cos(ang);
     float sa = sin(ang);
@@ -333,7 +333,7 @@ const SLEIGH_V = /* glsl */ `
   // 鹿队（前车）：领头的更稳，相位在前
   vec2 deerBody(vec2 p) {
     float ang = sin(uTime * 1.9 + 0.9) * 0.028 * uGallop + sin(uTime * 0.85 + 0.35) * 0.011 * (1.0 - uGallop);
-    vec2 c = vec2(1.6, 0.4);
+    vec2 c = vec2(1.65, -0.07);
     vec2 rel = p - c;
     float ca = cos(ang);
     float sa = sin(ang);
@@ -946,6 +946,7 @@ const POOF_POOL = 160;
 const SANTA_WAIT = 0.6;   // 触发后先停半拍再入场
 const SANTA_FLY = 6.6;    // 飞行降落时长
 const SANTA_FLARE = 0.035; // 触地拉飘的微抬头角（rad）；再大会让橇尾绕中心下沉插进雪里
+const Q_LAND = 0.8;        // 触地进度点：缓动尾段 q0.8 后全程只剩 ~2% 位移（贴地悬停），直接算落地
 // 点位来自 sleighData.ts（sleigh-team-v2.png 采样）：队形坐标 x 向右（鼻朝 +X）、
 // y 向上、地面接触线 -0.82、全宽 7.6；每点带原图颜色，轮廓带提亮；
 // SLEIGH_RIG 每点 8 槽（×1000）：[髋轴x, 髋轴y, 落地转角, 摆幅, 摆相, 类型, 沿绳u, 刚体]
@@ -2096,7 +2097,7 @@ class TreeInstance implements SceneInstance {
     if (this.poofA) this.poofA.needsUpdate = true;
     this.santaLanded = false;
     // 减少动态偏好：不做全程飞行，直接落到地面
-    this.santaT = reducedMotion ? SANTA_WAIT + SANTA_FLY + 2 : 0;
+    this.santaT = reducedMotion ? SANTA_WAIT + Q_LAND * SANTA_FLY + 2 : 0;
   }
 
   private quad(a: THREE.Vector3, b: THREE.Vector3, c: THREE.Vector3, t: number, out: THREE.Vector3): void {
@@ -2121,9 +2122,9 @@ class TreeInstance implements SceneInstance {
       return;
     }
     const tf = t - SANTA_WAIT;
-    const q = Math.min(1, tf / SANTA_FLY);
+    const q = Math.min(Q_LAND, tf / SANTA_FLY);
     const e = 1 - Math.pow(1 - q, 2.2);
-    if (q < 1) {
+    if (q < Q_LAND) {
       const tt = e < 0.55 ? e / 0.55 : (e - 0.55) / 0.45;
       if (e < 0.55) {
         this.quad(path.p0, path.c1, path.m, tt, this.sleighPos);
@@ -2138,12 +2139,12 @@ class TreeInstance implements SceneInstance {
       const ang = Math.atan2(this.sleighTan.y, this.sleighTan.x);
       // 姿态跟切线但封顶：7.6 宽的长队形绕中心转，俯角过陡鹿鼻会戳进雪线
       const pitch = Math.max(-0.35, Math.min(0.2, ang * 0.5));
-      // 拉飘要在还在前移时提前完成（q0.7-0.85）：缓动尾段几乎悬停，
-      // 拖到悬停里做就是"原地转平"；q0.85 后保持微抬头姿态滑到触地
-      const flare = q > 0.7 ? Math.min(1, (q - 0.7) / 0.15) : 0;
+      // 拉飘要在还在前移时提前完成（q0.65-0.8）：缓动尾段几乎悬停，
+      // 拖到悬停里做就是"原地转平"；q0.8 后保持微抬头姿态直到触地
+      const flare = q > 0.65 ? Math.min(1, (q - 0.65) / 0.15) : 0;
       g.rotation.z = pitch * (1 - flare) + SANTA_FLARE * flare;
       g.position.copy(this.sleighPos);
-      // 腿一直跑到触地，落地后再收势（滑行中还在跑几步）
+      // 腿一直跑到触地，落地后立刻收势站立
       u.uGallop.value = 1;
       // 加色粒子互相不遮挡：从树后穿越时压暗当假遮挡
       const behind =
@@ -2159,18 +2160,18 @@ class TreeInstance implements SceneInstance {
         this.santaLanded = true;
         this.poofBurst();
       }
-      // 落地缓冲：触地时带着微微抬头和小幅下坠，阻尼弹簧回正；同时向前滑行减速，
-      // 腿再跑 0.7s 才收势站立——触地即冻结会像摔定格
-      const s = Math.max(0, tf - SANTA_FLY);
-      const decay = Math.exp(-4.5 * s);
+      // 触地咯噔：贴地瞬间短促下压回弹随即完全静止；腿 0.2s 内从奔跑
+      // 收拢成站立（park 竖直角），不保持奔跑姿势、也不做落地滑行
+      const s = Math.max(0, tf - Q_LAND * SANTA_FLY);
+      const decay = Math.exp(-6.5 * s);
       const sc = g.scale.x;
-      g.rotation.z = SANTA_FLARE * decay * Math.cos(8 * s);
+      g.rotation.z = SANTA_FLARE * decay * Math.cos(11 * s);
       g.position.set(
-        path.e.x + 0.9 * sc * (1 - Math.exp(-3 * s)) / 3,
-        path.e.y - 0.09 * sc * decay * Math.sin(8 * s),
+        path.e.x,
+        path.e.y - 0.09 * sc * decay * Math.sin(11 * s),
         path.e.z,
       );
-      u.uGallop.value = Math.max(0, 1 - s / 0.7);
+      u.uGallop.value = Math.max(0, 1 - s / 0.2);
       u.uGlow.value = 1;
       if (this.sleighPoolMat) {
         this.sleighPoolMat.uniforms.uI.value = Math.min(1, s / 0.6);
