@@ -50,7 +50,7 @@ const SHED_POOL = 6000;
 
 // 阶段开关（详情页调参面板可切）：挂在模块作用域，实例销毁重建后仍保留；
 // 场景构造时拍快照，所以开关「重进场景才生效」，不打断正在播的画面
-const phaseState = { ceremony: true, snow: true };
+const phaseState = { ceremony: false, snow: true };
 
 /** 高度比例 u(0 尖 → 1 底) 处的树表半径，含分层裙摆 */
 function surfaceRadius(u: number): number {
