@@ -36,7 +36,7 @@ const STAR_Y = TIP_Y + 0.46;
 /** 实体星比满尺寸收两档：出场时它是颗小小的星核，星爆才把星冠推放到满尺寸 */
 const STAR_PRE = 0.62;
 /** 积雪节奏：从积雪起点到积满用多久 */
-const SNOW_SPAN = 30;
+const SNOW_SPAN = 5;
 /** 积雪延迟：星核引爆后等多久开始积雪、甩雪停下后等多久恢复积雪，两处共用这一个参数 */
 const SNOW_DELAY = 0;
 // 甩雪：旋转角速度超过 SHED_W0 才离心脱雪（慢拖和自转都甩不动），
@@ -1335,6 +1335,9 @@ class TreeInstance implements SceneInstance {
     panel.appendChild(headRow);
     const content = document.createElement('div');
     panel.appendChild(content);
+    // 默认收起：面板常驻右下角，起手就挡画面；胶囊上「展开 ▾」提示怎么打开
+    content.style.display = 'none';
+    foldBtn.textContent = '展开 ▾';
     headRow.addEventListener('click', () => {
       const open = content.style.display === 'none';
       content.style.display = open ? 'block' : 'none';
