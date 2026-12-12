@@ -50,7 +50,7 @@ const SHED_POOL = 6000;
 
 // 阶段开关（详情页调参面板可切）：挂在模块作用域，实例销毁重建后仍保留；
 // 场景构造时拍快照，所以开关「重进场景才生效」，不打断正在播的画面
-const phaseState = { ceremony: false, snow: true };
+const phaseState = { ceremony: false, snow: true, sleigh: true };
 
 /** 高度比例 u(0 尖 → 1 底) 处的树表半径，含分层裙摆 */
 function surfaceRadius(u: number): number {
@@ -295,6 +295,88 @@ const FLASH_F = /* glsl */ `
   uniform float uFlash;
   void main() {
     gl_FragColor = vec4(vec3(1.0, 0.96, 0.88) * uFlash, 1.0);
+  }
+`;
+
+/* ---------------- 阶段三：驯鹿车（粒子剪影，不接树的光照 uniform，自成一个体系） ----------------
+   aRig: xy=部件轴点（腿绕胯摆动的旋转中心），z=摆幅，w=摆相
+   aExtra: x=铃铛闪光强度，y=起伏幅度（奔跑颠簸 + 落地后的呼吸浮动共用） */
+const SLEIGH_V = /* glsl */ `
+  attribute vec3 aColor;
+  attribute float aSize;
+  attribute vec4 aRig;
+  attribute vec2 aExtra;
+  uniform float uTime;
+  uniform float uProj;
+  uniform float uGallop;
+  uniform float uGlow;
+  varying vec3 vColor;
+  void main() {
+    vec2 p = position.xy;
+    vec2 rel = p - aRig.xy;
+    float ang = sin(uTime * 7.2 + aRig.w) * aRig.z * uGallop;
+    float ca = cos(ang);
+    float sa = sin(ang);
+    p = aRig.xy + vec2(rel.x * ca - rel.y * sa, rel.x * sa + rel.y * ca);
+    p.y += sin(uTime * 2.3 + aRig.w * 1.7) * 0.06 * aExtra.y * uGallop;
+    p.y += sin(uTime * 0.85 + aExtra.y * 6.283) * 0.045 * aExtra.y * (1.0 - uGallop);
+    vec4 mv = modelViewMatrix * vec4(p, position.z, 1.0);
+    float glint = 1.0 + 1.6 * pow(max(sin(uTime * 1.7 + aRig.w * 3.7), 0.0), 8.0) * aExtra.x;
+    vColor = aColor * uGlow * glint;
+    gl_PointSize = min(aSize * uProj / max(-mv.z, 0.2), 60.0);
+    gl_Position = projectionMatrix * mv;
+  }
+`;
+
+const SLEIGH_F = /* glsl */ `
+  precision highp float;
+  varying vec3 vColor;
+  void main() {
+    vec2 d = gl_PointCoord - 0.5;
+    float r = length(d);
+    if (r > 0.5) discard;
+    float core = 1.0 - smoothstep(0.04, 0.30, r);
+    float halo = 1.0 - smoothstep(0.0, 0.45, r);
+    float a = pow(core, 2.4) * 1.05 + pow(halo, 3.2) * 0.16;
+    gl_FragColor = vec4(vColor * a, a);
+  }
+`;
+
+/* 落地扬起的雪雾：CPU 池，位置/透明度每帧写回 */
+const POOF_V = /* glsl */ `
+  attribute float aA;
+  attribute float aSize;
+  uniform float uProj;
+  varying float vA;
+  void main() {
+    vec4 mv = modelViewMatrix * vec4(position, 1.0);
+    gl_PointSize = min(aSize * uProj / max(-mv.z, 0.2), 40.0);
+    gl_Position = projectionMatrix * mv;
+    vA = aA;
+  }
+`;
+
+const POOF_F = /* glsl */ `
+  precision highp float;
+  varying float vA;
+  void main() {
+    vec2 d = gl_PointCoord - 0.5;
+    float r = length(d);
+    if (r > 0.5) discard;
+    float a = pow(1.0 - smoothstep(0.0, 0.5, r), 2.6) * vA;
+    gl_FragColor = vec4(vec3(0.85, 0.9, 1.0) * a, a);
+  }
+`;
+
+/* 驯鹿车落地后脚下的暖金光池 */
+const SLEIGH_POOL_F = /* glsl */ `
+  precision highp float;
+  uniform float uI;
+  varying vec2 vUv;
+  void main() {
+    float d = length(vUv - 0.5) * 2.0;
+    float a = pow(max(0.0, 1.0 - d), 3.0) * uI;
+    gl_FragColor = vec4(vec3(1.0, 0.75, 0.42) * a * 0.5, a);
   }
 `;
 
@@ -816,6 +898,214 @@ function buildBurst(n: number): THREE.BufferGeometry {
   return g;
 }
 
+/* ---------------- 阶段三：驯鹿车剪影 ---------------- */
+const POOF_POOL = 160;
+const SANTA_WAIT = 0.6;   // 触发后先停半拍再入场
+const SANTA_FLY = 6.6;    // 飞行降落时长
+// 队形坐标约定：鼻朝 +X，地面接触线在 y=-0.82（鹿蹄与滑轨都对齐这条线），全宽约 7.6
+function buildSleighFormation(): THREE.BufferGeometry {
+  const pos: number[] = [];
+  const col: number[] = [];
+  const siz: number[] = [];
+  const rig: number[] = [];
+  const ext: number[] = [];
+  const put = (
+    x: number, y: number,
+    c: [number, number, number], s: number,
+    px: number, py: number, amp: number, ph: number,
+    glint: number, bob: number,
+  ) => {
+    const j = range(0.85, 1.2);
+    pos.push(x, y, 0);
+    // 剪影要和几万点的亮树同屏竞争，单点又大又亮才行（点数只有约两千）
+    col.push(c[0] * j * 1.45, c[1] * j * 1.45, c[2] * j * 1.45);
+    siz.push(s * range(0.85, 1.18) * 1.9);
+    rig.push(px, py, amp, ph);
+    ext.push(glint, bob);
+  };
+  const inPoly = (poly: Array<[number, number]>, x: number, y: number): boolean => {
+    let inside = false;
+    for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+      const xi = poly[i][0], yi = poly[i][1];
+      const xj = poly[j][0], yj = poly[j][1];
+      if (yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) inside = !inside;
+    }
+    return inside;
+  };
+  // 多边形填充：约 22% 的点落在轮廓上并提亮，让剪影有清晰的边缘
+  const fill = (
+    poly: Array<[number, number]>, n: number,
+    c: [number, number, number], s: number,
+    px: number, py: number, ph: number, bob: number,
+    glint = 0,
+  ) => {
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+    const segs: number[] = [];
+    let total = 0;
+    for (let i = 0; i < poly.length; i++) {
+      const a = poly[i], b = poly[(i + 1) % poly.length];
+      minX = Math.min(minX, a[0]); maxX = Math.max(maxX, a[0]);
+      minY = Math.min(minY, a[1]); maxY = Math.max(maxY, a[1]);
+      const l = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      segs.push(l);
+      total += l;
+    }
+    const edgeN = Math.round(n * 0.22);
+    for (let k = 0; k < edgeN; k++) {
+      let d = rnd() * total;
+      for (let i = 0; i < poly.length; i++) {
+        if (d <= segs[i]) {
+          const a = poly[i], b = poly[(i + 1) % poly.length];
+          const tt = d / segs[i];
+          put(a[0] + (b[0] - a[0]) * tt, a[1] + (b[1] - a[1]) * tt,
+            [c[0] * 1.35, c[1] * 1.35, c[2] * 1.35], s * 1.1, px, py, 0, ph, glint, bob);
+          break;
+        }
+        d -= segs[i];
+      }
+    }
+    let placed = 0;
+    let guard = 0;
+    while (placed < n - edgeN && guard++ < n * 80) {
+      const x = range(minX, maxX), y = range(minY, maxY);
+      if (!inPoly(poly, x, y)) continue;
+      put(x, y, c, s, px, py, 0, ph, glint, bob);
+      placed++;
+    }
+  };
+  const line = (
+    x0: number, y0: number, x1: number, y1: number, n: number,
+    c: [number, number, number], s: number,
+    px: number, py: number, amp: number, ph: number, bob: number,
+    glint = 0,
+  ) => {
+    for (let k = 0; k < n; k++) {
+      const tt = (k + rnd() * 0.9) / n;
+      put(x0 + (x1 - x0) * tt, y0 + (y1 - y0) * tt, c, s, px, py, amp, ph, glint, bob);
+    }
+  };
+  const bell = (x: number, y: number, ph: number, bob: number) => {
+    put(x, y, [1.0, 0.82, 0.35], 0.1, x, y, 0, ph, 1, bob);
+  };
+
+  // 一只驯鹿：单位坐标（身体中心为原点，鼻朝 +X），平移缩放落到队形上
+  const deer = (cx: number, cy: number, sc: number, ph0: number) => {
+    const X = (x: number) => cx + x * sc;
+    const Y = (y: number) => cy + y * sc;
+    const mp = (poly: Array<[number, number]>): Array<[number, number]> =>
+      poly.map(([x, y]) => [X(x), Y(y)] as [number, number]);
+    const body: Array<[number, number]> = [
+      [-0.95, 0.12], [-0.55, 0.35], [0.1, 0.43], [0.75, 0.35],
+      [1.05, 0.12], [0.98, -0.16], [0.6, -0.36], [-0.2, -0.38], [-0.75, -0.22],
+    ];
+    fill(mp(body), 300, [0.62, 0.4, 0.2], 0.05 * sc, X(0), Y(0), ph0, 1);
+    const neck: Array<[number, number]> = [
+      [0.82, 0.18], [1.1, 0.42], [1.3, 0.68], [1.42, 0.9],
+      [1.3, 0.92], [1.12, 0.72], [0.9, 0.4], [0.7, 0.14],
+    ];
+    fill(mp(neck), 50, [0.58, 0.38, 0.2], 0.046 * sc, X(1.0), Y(0.5), ph0, 1);
+    const head: Array<[number, number]> = [
+      [1.26, 0.86], [1.5, 0.94], [1.68, 1.02], [1.74, 0.92], [1.5, 0.82], [1.3, 0.78],
+    ];
+    fill(mp(head), 44, [0.6, 0.4, 0.22], 0.046 * sc, X(1.35), Y(0.85), ph0, 1);
+    fill(mp([[1.34, 0.94], [1.42, 1.1], [1.3, 1.0]]), 10, [0.5, 0.34, 0.2], 0.04 * sc, X(1.36), Y(0.98), ph0, 1);
+    fill(mp([[-0.95, 0.14], [-1.12, 0.26], [-0.98, 0.0]]), 9, [0.55, 0.36, 0.2], 0.04 * sc, X(-1.0), Y(0.12), ph0, 1);
+    // 鹿角：分叉的浅金线条
+    const antC: [number, number, number] = [0.85, 0.72, 0.45];
+    const ax = X(1.4), ay = Y(0.98);
+    line(X(1.42), Y(1.0), X(1.52), Y(1.3), 8, antC, 0.036 * sc, ax, ay, 0, ph0, 1);
+    line(X(1.52), Y(1.3), X(1.44), Y(1.56), 8, antC, 0.034 * sc, ax, ay, 0, ph0, 1);
+    line(X(1.5), Y(1.18), X(1.66), Y(1.34), 6, antC, 0.032 * sc, ax, ay, 0, ph0, 1);
+    line(X(1.46), Y(1.4), X(1.64), Y(1.52), 6, antC, 0.032 * sc, ax, ay, 0, ph0, 1);
+    line(X(1.38), Y(0.98), X(1.2), Y(1.24), 8, antC, 0.034 * sc, ax, ay, 0, ph0, 1);
+    line(X(1.2), Y(1.24), X(1.1), Y(1.46), 7, antC, 0.032 * sc, ax, ay, 0, ph0, 1);
+    line(X(1.16), Y(1.3), X(1.0), Y(1.4), 5, antC, 0.03 * sc, ax, ay, 0, ph0, 1);
+    // 四条腿：轴点在胯，奔跑时绕胯摆动；蹄子对齐队形地面线
+    const fy = (-0.82 - cy) / sc;
+    const leg = (hx: number, hy: number, fx: number, fyy: number, amp: number, ph: number) => {
+      const px = X(hx), py = Y(hy);
+      const kx = X(hx + (fx - hx) * 0.5 + 0.06), ky = Y(hy + (fyy - hy) * 0.5);
+      line(px, py, kx, ky, 12, [0.5, 0.33, 0.18], 0.042 * sc, px, py, amp, ph, 0);
+      line(kx, ky, X(fx), Y(fyy), 12, [0.45, 0.3, 0.17], 0.038 * sc, px, py, amp, ph, 0);
+    };
+    leg(0.72, -0.26, 0.84, fy, 0.5, ph0);
+    leg(0.48, -0.3, 0.58, fy + 0.03, 0.44, ph0 + 0.7);
+    leg(-0.66, -0.28, -0.78, fy, 0.56, ph0 + 2.7);
+    leg(-0.4, -0.32, -0.5, fy + 0.03, 0.5, ph0 + 3.4);
+    // 挽具铃铛
+    bell(X(0.9), Y(0.05), ph0, 1);
+    bell(X(1.05), Y(0.28), ph0 + 0.8, 1);
+  };
+  // 后鹿小一号（稍近），前鹿大一号（领头），错开奔跑相位
+  deer(0.3, -0.02, 0.9, 2.4);
+  deer(2.15, 0.08, 1.04, 0);
+
+  // 雪橇：车头（+X 侧）上翘卷曲，车尾圆钝
+  const rigS = [0, 0, 0, 0];
+  const sleighBody: Array<[number, number]> = [
+    [-1.12, -0.08], [-1.08, 0.22], [-1.24, 0.46], [-1.52, 0.56],
+    [-1.78, 0.5], [-2.24, 0.44], [-3.02, 0.38], [-3.46, 0.3],
+    [-3.62, 0.06], [-3.58, -0.2], [-3.3, -0.36], [-2.2, -0.42],
+    [-1.46, -0.38], [-1.14, -0.28],
+  ];
+  fill(sleighBody, 260, [0.72, 0.3, 0.22], 0.052, 0, 0, 0, 1);
+  line(-1.12, 0.2, -1.24, 0.46, 10, [0.95, 0.55, 0.28], 0.05, rigS[0], rigS[1], 0, 0, 1);
+  // 滑轨 + 支柱
+  const runC: [number, number, number] = [0.8, 0.6, 0.38];
+  line(-3.52, -0.78, -1.34, -0.78, 44, runC, 0.05, 0, 0, 0, 0, 1);
+  line(-1.34, -0.78, -1.12, -0.6, 10, runC, 0.05, 0, 0, 0, 0, 1);
+  line(-1.12, -0.6, -1.2, -0.4, 8, runC, 0.05, 0, 0, 0, 0, 1);
+  line(-2.94, -0.4, -2.94, -0.78, 9, runC, 0.04, 0, 0, 0, 0, 1);
+  line(-1.66, -0.38, -1.66, -0.78, 9, runC, 0.04, 0, 0, 0, 0, 1);
+
+  // 礼物袋（车尾）
+  const sack: Array<[number, number]> = [
+    [-3.5, 0.28], [-3.42, 0.56], [-3.2, 0.66], [-2.98, 0.52],
+    [-2.92, 0.3], [-3.0, 0.1], [-3.3, 0.06],
+  ];
+  fill(sack, 60, [0.55, 0.42, 0.24], 0.05, 0, 0, 0, 1);
+
+  // 圣诞老人：坐姿朝前，红袍白胡子垂帽
+  const santaC: [number, number, number] = [0.8, 0.17, 0.15];
+  const torso: Array<[number, number]> = [
+    [-2.58, 0.34], [-2.34, 0.44], [-2.1, 0.4], [-1.98, 0.2],
+    [-2.02, -0.1], [-2.28, -0.2], [-2.54, -0.04], [-2.62, 0.18],
+  ];
+  fill(torso, 90, santaC, 0.05, 0, 0, 0, 1);
+  line(-2.2, 0.34, -1.8, 0.18, 14, santaC, 0.045, 0, 0, 0, 0, 1);
+  put(-1.78, 0.17, [0.92, 0.74, 0.6], 0.045, 0, 0, 0, 0, 0, 1);
+  line(-2.3, -0.05, -1.95, -0.12, 12, [0.28, 0.24, 0.22], 0.045, 0, 0, 0, 0, 1);
+  const headS: Array<[number, number]> = [
+    [-2.4, 0.62], [-2.34, 0.78], [-2.2, 0.82], [-2.1, 0.72], [-2.12, 0.6], [-2.26, 0.55],
+  ];
+  fill(headS, 20, [0.92, 0.74, 0.6], 0.042, 0, 0, 0, 1);
+  const beardS: Array<[number, number]> = [
+    [-2.36, 0.6], [-2.14, 0.62], [-2.08, 0.5], [-2.16, 0.34], [-2.3, 0.4], [-2.36, 0.5],
+  ];
+  fill(beardS, 30, [0.92, 0.88, 0.8], 0.042, 0, 0, 0, 1);
+  const hatS: Array<[number, number]> = [
+    [-2.52, 0.62], [-2.42, 0.84], [-2.26, 0.9], [-2.12, 0.8], [-2.2, 0.72], [-2.36, 0.66],
+  ];
+  fill(hatS, 26, santaC, 0.046, 0, 0, 0, 1);
+  put(-2.08, 0.78, [0.95, 0.92, 0.85], 0.055, 0, 0, 0, 0, 0.6, 1);
+  line(-2.6, 0.12, -2.0, 0.16, 12, [0.2, 0.14, 0.1], 0.04, 0, 0, 0, 0, 1);
+  // 缰绳：手 → 后鹿颈部 → 前鹿头部
+  const reinC: [number, number, number] = [0.75, 0.6, 0.4];
+  line(-1.78, 0.17, 1.2, 0.43, 26, reinC, 0.032, 0, 0, 0, 0, 1);
+  line(1.2, 0.43, 3.5, 0.85, 20, reinC, 0.032, 0, 0, 0, 0, 1);
+  // 车头卷尖挂一只铃铛
+  bell(-1.16, 0.48, 1.2, 1);
+
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('aColor', new THREE.Float32BufferAttribute(col, 3));
+  g.setAttribute('aSize', new THREE.Float32BufferAttribute(siz, 1));
+  g.setAttribute('aRig', new THREE.Float32BufferAttribute(rig, 4));
+  g.setAttribute('aExtra', new THREE.Float32BufferAttribute(ext, 2));
+  g.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0.4, 0), 12);
+  return g;
+}
+
 /* ---------------- 实例 ---------------- */
 class TreeInstance implements SceneInstance {
   scene = new THREE.Scene();
@@ -846,7 +1136,7 @@ class TreeInstance implements SceneInstance {
   private starMat!: THREE.ShaderMaterial;
   private introOn = false;
   // 构造时从 phaseState 拍下的快照：面板改的是 phaseState，本实例只认快照，重进才生效
-  private ph = { ceremony: true, snow: true };
+  private ph = { ceremony: true, snow: true, sleigh: true };
   private introT = 0;
   private spinGate = 1;
   private spotLocal = new THREE.Vector3();
@@ -888,6 +1178,36 @@ class TreeInstance implements SceneInstance {
   private shedLifeAttr?: THREE.BufferAttribute;
   private shedScratch = new THREE.Vector3();
 
+  // ---- 阶段三：驯鹿车 ----
+  // santaT >= 0 表示降落流程在播；触发是实例级一次性锁（重进场景重建实例 → 每次进入可重新达成）
+  private santaT = -1;
+  private santaShown = false;
+  private snowMaxHit = false;
+  private santaLanded = false;
+  private sleighGlow = 1;
+  private sleigh?: THREE.Group;
+  private sleighMat?: THREE.ShaderMaterial;
+  private sleighPoolMat?: THREE.ShaderMaterial;
+  private sleighPool?: THREE.Mesh;
+  private sleighPath?: {
+    p0: THREE.Vector3;
+    c1: THREE.Vector3;
+    m: THREE.Vector3;
+    c2: THREE.Vector3;
+    e: THREE.Vector3;
+  };
+  private sleighPos = new THREE.Vector3();
+  private sleighTan = new THREE.Vector3();
+  private sleighTan2 = new THREE.Vector3();
+  private poofGeo?: THREE.BufferGeometry;
+  private poofMat?: THREE.ShaderMaterial;
+  private poofA?: THREE.BufferAttribute;
+  private poofPos = new Float32Array(POOF_POOL * 3);
+  private poofVel = new Float32Array(POOF_POOL * 3);
+  private poofLife = new Float32Array(POOF_POOL);
+  private poofSpan = new Float32Array(POOF_POOL);
+  private poofHead = 0;
+
   private world = new THREE.Group();
   private spin = new THREE.Group();
   private star = new THREE.Group();
@@ -913,7 +1233,7 @@ class TreeInstance implements SceneInstance {
     // 卡片是横向窗口，树按高度构图会偏小，缩略图拉近一点让它占满画面
     this.frame = thumb ? 0.94 : 1;
     // 缩略图和「减少动效」不放出场仪式，直接是稳定态；阶段一关闭时同样直接进稳定态
-    this.ph = { ceremony: phaseState.ceremony, snow: phaseState.snow };
+    this.ph = { ceremony: phaseState.ceremony, snow: phaseState.snow, sleigh: phaseState.sleigh };
     this.introOn = !thumb && !reducedMotion && this.ph.ceremony;
     // 缩略图只有几百像素宽，粒子星辉在那里要加亮一档、放大一点才读得出五角星
     this.starBoost = thumb ? 2.8 : 1.75;
@@ -1396,7 +1716,7 @@ class TreeInstance implements SceneInstance {
     };
 
     // 阶段开关行：写的是模块级 phaseState，当前实例只认构造时的快照，所以重进场景才生效
-    const phaseRows: Array<{ label: string; key: 'ceremony' | 'snow'; desc: string }> = [
+    const phaseRows: Array<{ label: string; key: 'ceremony' | 'snow' | 'sleigh'; desc: string }> = [
       {
         label: '阶段一 · 出场仪式',
         key: 'ceremony',
@@ -1406,6 +1726,11 @@ class TreeInstance implements SceneInstance {
         label: '阶段二 · 逐渐积雪',
         key: 'snow',
         desc: '雪从 0 按积满耗时匀速积到满。关闭后树保持无雪，自转与拖拽旋转不受影响。重进场景后生效。',
+      },
+      {
+        label: '阶段三 · 驯鹿车',
+        key: 'sleigh',
+        desc: '彩蛋：积雪到满之后把雪完全甩净，驯鹿车载着圣诞老人降落到树旁常驻。没积满就甩、或甩得不彻底都不会触发；每次进入场景可重新达成。预演按钮随时重放降落。关闭后不再触发。重进场景后生效。',
       },
     ];
     for (const pr of phaseRows) {
@@ -1444,7 +1769,18 @@ class TreeInstance implements SceneInstance {
       row.addEventListener('pointerleave', (e) => {
         if (e.pointerType === 'mouse') hideTip();
       });
-      head.append(name, sw);
+      if (pr.key === 'sleigh') {
+        // 预演：不等真实触发条件，立刻重放一次降落（方便验收彩蛋）
+        const pv = document.createElement('span');
+        pv.textContent = '预演';
+        pv.style.cssText =
+          'flex:none;cursor:pointer;font-size:10px;line-height:1.5;padding:0 9px;' +
+          'border:1px solid rgba(95,227,161,.25);border-radius:999px;color:#8fb8a4;';
+        pv.addEventListener('click', () => this.previewSanta());
+        head.append(name, pv, sw);
+      } else {
+        head.append(name, sw);
+      }
       row.append(head, desc);
       content.appendChild(row);
     }
@@ -1574,6 +1910,7 @@ class TreeInstance implements SceneInstance {
     const P = this.snowParams;
     if (this.snowOn && this.ph.snow && this.dragW <= P.shedW0 && this.t - this.snowGateT >= P.delay) {
       this.uSnow.value = Math.min(1, this.uSnow.value + ctx.dt / P.span);
+      if (this.uSnow.value >= 0.999) this.snowMaxHit = true;
     }
     this.uProj.value = (ctx.height * 0.5) / Math.tan(((this.camera.fov * 0.5) * Math.PI) / 180);
     this.uRes.value.set(ctx.width, ctx.height);
@@ -1648,10 +1985,20 @@ class TreeInstance implements SceneInstance {
         this.shedAccum -= n;
         this.spawnShed(n);
       }
+      // 阶段三触发：积雪到过满之后又完全甩净。判定放在甩雪进行中——
+      // 若放到分支外，停下后积雪回补一帧就把 0.0008 补过阈值，会漏触发
+      if (this.snowMaxHit && this.uSnow.value <= 0.001 && !this.santaShown && this.ph.sleigh) {
+        this.santaShown = true;
+        this.launchSanta();
+      }
     }
     // 只要转速超过阈值就一直把闸门往后推，恢复积雪的延迟从最后一次快转算起
     if (this.dragW > P.shedW0) this.snowGateT = this.t;
     this.pumpShed(ctx.dt);
+    if (this.santaT >= 0) {
+      this.pumpSanta(ctx.dt);
+      this.pumpPoof(ctx.dt);
+    }
 
     // 面板读数：雪量 + 当前转速，节流到约 8 帧一次
     if (this.panelRead && (this.panelTick++ & 7) === 0) {
@@ -1754,6 +2101,219 @@ class TreeInstance implements SceneInstance {
     }
     this.shedPosAttr!.needsUpdate = true;
     this.shedLifeAttr!.needsUpdate = true;
+  }
+
+  /* ---- 阶段三：驯鹿车 ---- */
+
+  previewSanta(): void {
+    this.santaShown = true;
+    this.launchSanta();
+  }
+
+  // 构建驯鹿车并按当前画面宽高算落点与航线；previewSanta 重放时也走这里整体重置
+  private launchSanta(): void {
+    if (!this.sleigh) {
+      const geo = buildSleighFormation();
+      this.sleighMat = new THREE.ShaderMaterial({
+        vertexShader: SLEIGH_V,
+        fragmentShader: SLEIGH_F,
+        uniforms: {
+          uTime: this.uTime,
+          uProj: this.uProj,
+          uGallop: { value: 0 },
+          uGlow: { value: 0 },
+        },
+        transparent: true,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      });
+      const g = new THREE.Group();
+      g.add(new THREE.Points(geo, this.sleighMat));
+      this.scene.add(g);
+      this.owned.push(geo, this.sleighMat);
+      this.sleigh = g;
+
+      const pgeo = new THREE.BufferGeometry();
+      pgeo.setAttribute('position', new THREE.BufferAttribute(this.poofPos, 3));
+      this.poofA = new THREE.BufferAttribute(new Float32Array(POOF_POOL), 1);
+      pgeo.setAttribute('aA', this.poofA);
+      const psize = new Float32Array(POOF_POOL);
+      for (let i = 0; i < POOF_POOL; i++) psize[i] = range(0.09, 0.2);
+      pgeo.setAttribute('aSize', new THREE.Float32BufferAttribute(psize, 1));
+      pgeo.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0, 0), 40);
+      this.poofMat = new THREE.ShaderMaterial({
+        vertexShader: POOF_V,
+        fragmentShader: POOF_F,
+        uniforms: { uProj: this.uProj },
+        transparent: true,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      });
+      const poof = new THREE.Points(pgeo, this.poofMat);
+      poof.frustumCulled = false;
+      this.scene.add(poof);
+      this.owned.push(pgeo, this.poofMat);
+      this.poofGeo = pgeo;
+
+      // 落地后脚下的暖金光池
+      const poolGeo = new THREE.PlaneGeometry(4.6, 3.2);
+      this.sleighPoolMat = new THREE.ShaderMaterial({
+        vertexShader: PLANE_V,
+        fragmentShader: SLEIGH_POOL_F,
+        uniforms: { uI: { value: 0 } },
+        transparent: true,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      });
+      const pool = new THREE.Mesh(poolGeo, this.sleighPoolMat);
+      pool.rotation.x = -Math.PI / 2;
+      this.scene.add(pool);
+      this.owned.push(poolGeo, this.sleighPoolMat);
+      this.sleighPool = pool;
+    }
+
+    const hh = Math.tan(((this.camera.fov * 0.5) * Math.PI) / 180) * this.camera.position.z;
+    const hw = hh * this.camera.aspect;
+    // 缩放和落点都跟着画面走：队形全宽约 7.6、车头离队形原点 3.96，
+    // 要保证 landX≥2（不贴树）且车头不出画 → sc ≤ (hw−2.2)/4.45
+    const sc = Math.min(1.0, Math.max(0.5, (hw - 2.2) / 4.45));
+    const landX = Math.min(5.2, Math.max(2.0, hw - 4.35 * sc));
+    const landY = BASE_Y + 0.02 + 0.84 * sc;
+    const path = {
+      p0: new THREE.Vector3(-hw - 1.2, hh * 1.15, -2.6),
+      c1: new THREE.Vector3(-hw * 0.35, hh * 0.72, -2.9),
+      m: new THREE.Vector3(0.2, 0.9, -3.2),
+      c2: new THREE.Vector3(hw * 0.8, hh * 0.42, -1.2),
+      e: new THREE.Vector3(landX, landY, 0.9),
+    };
+    this.sleighPath = path;
+    const g = this.sleigh;
+    const mat = this.sleighMat;
+    g!.scale.setScalar(sc);
+    if (this.sleighPool) {
+      this.sleighPool.scale.setScalar(sc);
+      this.sleighPool.position.set(landX - 0.6 * sc, BASE_Y - 0.12, path.e.z);
+    }
+    g!.position.copy(path.p0);
+    g!.rotation.z = 0;
+    g!.visible = true;
+    mat!.uniforms.uGlow.value = 0;
+    mat!.uniforms.uGallop.value = 0;
+    if (this.sleighPoolMat) this.sleighPoolMat.uniforms.uI.value = 0;
+    for (let i = 0; i < POOF_POOL; i++) this.poofLife[i] = 0;
+    if (this.poofA) this.poofA.needsUpdate = true;
+    this.santaLanded = false;
+    // 减少动态偏好：不做全程飞行，直接落到地面
+    this.santaT = reducedMotion ? SANTA_WAIT + SANTA_FLY : 0;
+  }
+
+  private quad(a: THREE.Vector3, b: THREE.Vector3, c: THREE.Vector3, t: number, out: THREE.Vector3): void {
+    const u = 1 - t;
+    out.set(
+      u * u * a.x + 2 * u * t * b.x + t * t * c.x,
+      u * u * a.y + 2 * u * t * b.y + t * t * c.y,
+      u * u * a.z + 2 * u * t * b.z + t * t * c.z,
+    );
+  }
+
+  private pumpSanta(dt: number): void {
+    const g = this.sleigh;
+    const path = this.sleighPath;
+    const mat = this.sleighMat;
+    if (!g || !path || !mat || this.santaT < 0) return;
+    this.santaT += dt;
+    const t = this.santaT;
+    const u = mat.uniforms;
+    if (t < SANTA_WAIT) {
+      u.uGlow.value = 0;
+      return;
+    }
+    const tf = t - SANTA_WAIT;
+    const q = Math.min(1, tf / SANTA_FLY);
+    const e = 1 - Math.pow(1 - q, 2.2);
+    if (q < 1) {
+      const tt = e < 0.55 ? e / 0.55 : (e - 0.55) / 0.45;
+      if (e < 0.55) {
+        this.quad(path.p0, path.c1, path.m, tt, this.sleighPos);
+        this.quad(path.p0, path.c1, path.m, Math.min(1, tt + 0.02), this.sleighTan);
+        this.quad(path.p0, path.c1, path.m, Math.max(0, tt - 0.02), this.sleighTan2);
+      } else {
+        this.quad(path.m, path.c2, path.e, tt, this.sleighPos);
+        this.quad(path.m, path.c2, path.e, Math.min(1, tt + 0.02), this.sleighTan);
+        this.quad(path.m, path.c2, path.e, Math.max(0, tt - 0.02), this.sleighTan2);
+      }
+      this.sleighTan.sub(this.sleighTan2);
+      const ang = Math.atan2(this.sleighTan.y, this.sleighTan.x);
+      // 俯冲姿态随航迹切线倾斜，落地前拉平
+      const flatten = q > 0.86 ? Math.max(0, 1 - (q - 0.86) / 0.14) : 1;
+      g.rotation.z = ang * 0.5 * flatten;
+      g.position.copy(this.sleighPos);
+      u.uGallop.value = q > 0.88 ? Math.max(0, 1 - (q - 0.88) / 0.12) : 1;
+      // 加色粒子互相不遮挡：从树后穿越时压暗当假遮挡
+      const behind =
+        this.sleighPos.z < -2.3 &&
+        Math.abs(this.sleighPos.x) < 3.0 &&
+        this.sleighPos.y < 3.6 &&
+        this.sleighPos.y > -3.2;
+      const dim = behind ? 0.12 : 1;
+      this.sleighGlow += (dim - this.sleighGlow) * Math.min(1, dt * 9);
+      u.uGlow.value = Math.min(1, tf / 0.5) * this.sleighGlow;
+    } else {
+      if (!this.santaLanded) {
+        this.santaLanded = true;
+        g.position.set(path.e.x, path.e.y, path.e.z);
+        g.rotation.z = 0;
+        this.poofBurst();
+      }
+      u.uGallop.value = 0;
+      u.uGlow.value = 1;
+      if (this.sleighPoolMat) {
+        this.sleighPoolMat.uniforms.uI.value = Math.min(1, (tf - SANTA_FLY) / 0.6);
+      }
+    }
+  }
+
+  private poofBurst(): void {
+    const path = this.sleighPath;
+    if (!path) return;
+    const sc = this.sleigh?.scale.x ?? 1;
+    for (let k = 0; k < 120; k++) {
+      const i = this.poofHead;
+      this.poofHead = (this.poofHead + 1) % POOF_POOL;
+      this.poofPos[i * 3] = path.e.x + range(-3.4, -1.1) * sc;
+      this.poofPos[i * 3 + 1] = BASE_Y + 0.06;
+      this.poofPos[i * 3 + 2] = path.e.z + range(-0.5, 0.5);
+      this.poofVel[i * 3] = range(-1.3, 1.3);
+      this.poofVel[i * 3 + 1] = range(0.9, 2.0);
+      this.poofVel[i * 3 + 2] = range(-0.5, 0.5);
+      this.poofLife[i] = 1;
+      this.poofSpan[i] = range(0.7, 1.3);
+    }
+    if (this.poofA) this.poofA.needsUpdate = true;
+    const attr = this.poofGeo?.getAttribute('position') as THREE.BufferAttribute | undefined;
+    if (attr) attr.needsUpdate = true;
+  }
+
+  private pumpPoof(dt: number): void {
+    if (!this.poofA) return;
+    let dirty = false;
+    for (let i = 0; i < POOF_POOL; i++) {
+      if (this.poofLife[i] <= 0) continue;
+      dirty = true;
+      this.poofLife[i] -= dt / this.poofSpan[i];
+      const li = Math.max(0, this.poofLife[i]);
+      this.poofVel[i * 3 + 1] -= 2.4 * dt;
+      this.poofPos[i * 3] += this.poofVel[i * 3] * dt;
+      this.poofPos[i * 3 + 1] += this.poofVel[i * 3 + 1] * dt;
+      this.poofPos[i * 3 + 2] += this.poofVel[i * 3 + 2] * dt;
+      this.poofA.array[i] = li > 0 ? li * li * 0.5 : 0;
+      if (li <= 0) this.poofLife[i] = 0;
+    }
+    if (dirty) {
+      this.poofA.needsUpdate = true;
+      const attr = this.poofGeo?.getAttribute('position') as THREE.BufferAttribute | undefined;
+      if (attr) attr.needsUpdate = true;
+    }
   }
 
   private pumpIntro(dt: number): void {
