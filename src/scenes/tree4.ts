@@ -5,6 +5,7 @@
 import * as THREE from 'three';
 import { motionOf, reducedMotion, type Quality } from '../core/quality';
 import type { FrameCtx, ParticleScene, SceneInstance } from './types';
+import { SLEIGH_BELLS, SLEIGH_EDGE, SLEIGH_RGB, SLEIGH_XY } from './sleighData';
 
 /* ---------------- 树形参数 ---------------- */
 const TIP_Y = 3.35;
@@ -299,12 +300,12 @@ const FLASH_F = /* glsl */ `
 `;
 
 /* ---------------- 阶段三：驯鹿车（粒子剪影，不接树的光照 uniform，自成一个体系） ----------------
-   aRig: xy=部件轴点（腿绕胯摆动的旋转中心），z=摆幅，w=摆相
+   点位由 sleigh-team-v2.png 经 OpenCV 采样生成（src/scenes/sleighData.ts），
+   每点自带原图颜色：圣诞老人红大衣白胡子、鹿棕身金角、红橇金轨。
    aExtra: x=铃铛闪光强度，y=起伏幅度（奔跑颠簸 + 落地后的呼吸浮动共用） */
 const SLEIGH_V = /* glsl */ `
   attribute vec3 aColor;
   attribute float aSize;
-  attribute vec4 aRig;
   attribute vec2 aExtra;
   uniform float uTime;
   uniform float uProj;
@@ -313,15 +314,10 @@ const SLEIGH_V = /* glsl */ `
   varying vec3 vColor;
   void main() {
     vec2 p = position.xy;
-    vec2 rel = p - aRig.xy;
-    float ang = sin(uTime * 7.2 + aRig.w) * aRig.z * uGallop;
-    float ca = cos(ang);
-    float sa = sin(ang);
-    p = aRig.xy + vec2(rel.x * ca - rel.y * sa, rel.x * sa + rel.y * ca);
-    p.y += sin(uTime * 2.3 + aRig.w * 1.7) * 0.06 * aExtra.y * uGallop;
-    p.y += sin(uTime * 0.85 + aExtra.y * 6.283) * 0.045 * aExtra.y * (1.0 - uGallop);
+    p.y += sin(uTime * 2.3 + position.x * 1.9 + position.y * 1.3) * 0.055 * aExtra.y * uGallop;
+    p.y += sin(uTime * 0.85 + position.x * 0.7) * 0.04 * aExtra.y * (1.0 - uGallop);
     vec4 mv = modelViewMatrix * vec4(p, position.z, 1.0);
-    float glint = 1.0 + 1.6 * pow(max(sin(uTime * 1.7 + aRig.w * 3.7), 0.0), 8.0) * aExtra.x;
+    float glint = 1.0 + 1.6 * pow(max(sin(uTime * 1.7 + position.x * 3.1 + position.y * 2.3), 0.0), 8.0) * aExtra.x;
     vColor = aColor * uGlow * glint;
     gl_PointSize = min(aSize * uProj / max(-mv.z, 0.2), 60.0);
     gl_Position = projectionMatrix * mv;
@@ -902,205 +898,37 @@ function buildBurst(n: number): THREE.BufferGeometry {
 const POOF_POOL = 160;
 const SANTA_WAIT = 0.6;   // 触发后先停半拍再入场
 const SANTA_FLY = 6.6;    // 飞行降落时长
-// 队形坐标约定：鼻朝 +X，地面接触线在 y=-0.82（鹿蹄与滑轨都对齐这条线），全宽约 7.6
+// 点位来自 sleighData.ts（sleigh-team-v2.png 采样）：队形坐标 x 向右（鼻朝 +X）、
+// y 向上、地面接触线 -0.82、全宽 7.6；每点带原图颜色，轮廓带提亮
 function buildSleighFormation(): THREE.BufferGeometry {
+  const n = SLEIGH_EDGE.length;
   const pos: number[] = [];
   const col: number[] = [];
   const siz: number[] = [];
-  const rig: number[] = [];
   const ext: number[] = [];
-  const put = (
-    x: number, y: number,
-    c: [number, number, number], s: number,
-    px: number, py: number, amp: number, ph: number,
-    glint: number, bob: number,
-  ) => {
-    const j = range(0.85, 1.2);
-    pos.push(x, y, 0);
-    // 剪影要和几万点的亮树同屏竞争，单点又大又亮才行（点数只有约两千）
-    col.push(c[0] * j * 1.45, c[1] * j * 1.45, c[2] * j * 1.45);
-    siz.push(s * range(0.85, 1.18) * 1.9);
-    rig.push(px, py, amp, ph);
-    ext.push(glint, bob);
-  };
-  const inPoly = (poly: Array<[number, number]>, x: number, y: number): boolean => {
-    let inside = false;
-    for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
-      const xi = poly[i][0], yi = poly[i][1];
-      const xj = poly[j][0], yj = poly[j][1];
-      if (yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) inside = !inside;
-    }
-    return inside;
-  };
-  // 多边形填充：约 22% 的点落在轮廓上并提亮，让剪影有清晰的边缘
-  const fill = (
-    poly: Array<[number, number]>, n: number,
-    c: [number, number, number], s: number,
-    px: number, py: number, ph: number, bob: number,
-    glint = 0,
-  ) => {
-    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
-    const segs: number[] = [];
-    let total = 0;
-    for (let i = 0; i < poly.length; i++) {
-      const a = poly[i], b = poly[(i + 1) % poly.length];
-      minX = Math.min(minX, a[0]); maxX = Math.max(maxX, a[0]);
-      minY = Math.min(minY, a[1]); maxY = Math.max(maxY, a[1]);
-      const l = Math.hypot(b[0] - a[0], b[1] - a[1]);
-      segs.push(l);
-      total += l;
-    }
-    const edgeN = Math.round(n * 0.22);
-    for (let k = 0; k < edgeN; k++) {
-      let d = rnd() * total;
-      for (let i = 0; i < poly.length; i++) {
-        if (d <= segs[i]) {
-          const a = poly[i], b = poly[(i + 1) % poly.length];
-          const tt = d / segs[i];
-          put(a[0] + (b[0] - a[0]) * tt, a[1] + (b[1] - a[1]) * tt,
-            [c[0] * 1.35, c[1] * 1.35, c[2] * 1.35], s * 1.1, px, py, 0, ph, glint, bob);
-          break;
-        }
-        d -= segs[i];
-      }
-    }
-    let placed = 0;
-    let guard = 0;
-    while (placed < n - edgeN && guard++ < n * 80) {
-      const x = range(minX, maxX), y = range(minY, maxY);
-      if (!inPoly(poly, x, y)) continue;
-      put(x, y, c, s, px, py, 0, ph, glint, bob);
-      placed++;
-    }
-  };
-  const line = (
-    x0: number, y0: number, x1: number, y1: number, n: number,
-    c: [number, number, number], s: number,
-    px: number, py: number, amp: number, ph: number, bob: number,
-    glint = 0,
-  ) => {
-    for (let k = 0; k < n; k++) {
-      const tt = (k + rnd() * 0.9) / n;
-      put(x0 + (x1 - x0) * tt, y0 + (y1 - y0) * tt, c, s, px, py, amp, ph, glint, bob);
-    }
-  };
-  const bell = (x: number, y: number, ph: number, bob: number) => {
-    put(x, y, [1.0, 0.82, 0.35], 0.1, x, y, 0, ph, 1, bob);
-  };
-
-  // 一只驯鹿：单位坐标（身体中心为原点，鼻朝 +X），平移缩放落到队形上
-  const deer = (cx: number, cy: number, sc: number, ph0: number) => {
-    const X = (x: number) => cx + x * sc;
-    const Y = (y: number) => cy + y * sc;
-    const mp = (poly: Array<[number, number]>): Array<[number, number]> =>
-      poly.map(([x, y]) => [X(x), Y(y)] as [number, number]);
-    const body: Array<[number, number]> = [
-      [-0.95, 0.12], [-0.55, 0.35], [0.1, 0.43], [0.75, 0.35],
-      [1.05, 0.12], [0.98, -0.16], [0.6, -0.36], [-0.2, -0.38], [-0.75, -0.22],
-    ];
-    fill(mp(body), 300, [0.62, 0.4, 0.2], 0.05 * sc, X(0), Y(0), ph0, 1);
-    const neck: Array<[number, number]> = [
-      [0.82, 0.18], [1.1, 0.42], [1.3, 0.68], [1.42, 0.9],
-      [1.3, 0.92], [1.12, 0.72], [0.9, 0.4], [0.7, 0.14],
-    ];
-    fill(mp(neck), 50, [0.58, 0.38, 0.2], 0.046 * sc, X(1.0), Y(0.5), ph0, 1);
-    const head: Array<[number, number]> = [
-      [1.26, 0.86], [1.5, 0.94], [1.68, 1.02], [1.74, 0.92], [1.5, 0.82], [1.3, 0.78],
-    ];
-    fill(mp(head), 44, [0.6, 0.4, 0.22], 0.046 * sc, X(1.35), Y(0.85), ph0, 1);
-    fill(mp([[1.34, 0.94], [1.42, 1.1], [1.3, 1.0]]), 10, [0.5, 0.34, 0.2], 0.04 * sc, X(1.36), Y(0.98), ph0, 1);
-    fill(mp([[-0.95, 0.14], [-1.12, 0.26], [-0.98, 0.0]]), 9, [0.55, 0.36, 0.2], 0.04 * sc, X(-1.0), Y(0.12), ph0, 1);
-    // 鹿角：分叉的浅金线条
-    const antC: [number, number, number] = [0.85, 0.72, 0.45];
-    const ax = X(1.4), ay = Y(0.98);
-    line(X(1.42), Y(1.0), X(1.52), Y(1.3), 8, antC, 0.036 * sc, ax, ay, 0, ph0, 1);
-    line(X(1.52), Y(1.3), X(1.44), Y(1.56), 8, antC, 0.034 * sc, ax, ay, 0, ph0, 1);
-    line(X(1.5), Y(1.18), X(1.66), Y(1.34), 6, antC, 0.032 * sc, ax, ay, 0, ph0, 1);
-    line(X(1.46), Y(1.4), X(1.64), Y(1.52), 6, antC, 0.032 * sc, ax, ay, 0, ph0, 1);
-    line(X(1.38), Y(0.98), X(1.2), Y(1.24), 8, antC, 0.034 * sc, ax, ay, 0, ph0, 1);
-    line(X(1.2), Y(1.24), X(1.1), Y(1.46), 7, antC, 0.032 * sc, ax, ay, 0, ph0, 1);
-    line(X(1.16), Y(1.3), X(1.0), Y(1.4), 5, antC, 0.03 * sc, ax, ay, 0, ph0, 1);
-    // 四条腿：轴点在胯，奔跑时绕胯摆动；蹄子对齐队形地面线
-    const fy = (-0.82 - cy) / sc;
-    const leg = (hx: number, hy: number, fx: number, fyy: number, amp: number, ph: number) => {
-      const px = X(hx), py = Y(hy);
-      const kx = X(hx + (fx - hx) * 0.5 + 0.06), ky = Y(hy + (fyy - hy) * 0.5);
-      line(px, py, kx, ky, 12, [0.5, 0.33, 0.18], 0.042 * sc, px, py, amp, ph, 0);
-      line(kx, ky, X(fx), Y(fyy), 12, [0.45, 0.3, 0.17], 0.038 * sc, px, py, amp, ph, 0);
-    };
-    leg(0.72, -0.26, 0.84, fy, 0.5, ph0);
-    leg(0.48, -0.3, 0.58, fy + 0.03, 0.44, ph0 + 0.7);
-    leg(-0.66, -0.28, -0.78, fy, 0.56, ph0 + 2.7);
-    leg(-0.4, -0.32, -0.5, fy + 0.03, 0.5, ph0 + 3.4);
-    // 挽具铃铛
-    bell(X(0.9), Y(0.05), ph0, 1);
-    bell(X(1.05), Y(0.28), ph0 + 0.8, 1);
-  };
-  // 后鹿小一号（稍近），前鹿大一号（领头），错开奔跑相位
-  deer(0.3, -0.02, 0.9, 2.4);
-  deer(2.15, 0.08, 1.04, 0);
-
-  // 雪橇：车头（+X 侧）上翘卷曲，车尾圆钝
-  const rigS = [0, 0, 0, 0];
-  const sleighBody: Array<[number, number]> = [
-    [-1.12, -0.08], [-1.08, 0.22], [-1.24, 0.46], [-1.52, 0.56],
-    [-1.78, 0.5], [-2.24, 0.44], [-3.02, 0.38], [-3.46, 0.3],
-    [-3.62, 0.06], [-3.58, -0.2], [-3.3, -0.36], [-2.2, -0.42],
-    [-1.46, -0.38], [-1.14, -0.28],
-  ];
-  fill(sleighBody, 260, [0.72, 0.3, 0.22], 0.052, 0, 0, 0, 1);
-  line(-1.12, 0.2, -1.24, 0.46, 10, [0.95, 0.55, 0.28], 0.05, rigS[0], rigS[1], 0, 0, 1);
-  // 滑轨 + 支柱
-  const runC: [number, number, number] = [0.8, 0.6, 0.38];
-  line(-3.52, -0.78, -1.34, -0.78, 44, runC, 0.05, 0, 0, 0, 0, 1);
-  line(-1.34, -0.78, -1.12, -0.6, 10, runC, 0.05, 0, 0, 0, 0, 1);
-  line(-1.12, -0.6, -1.2, -0.4, 8, runC, 0.05, 0, 0, 0, 0, 1);
-  line(-2.94, -0.4, -2.94, -0.78, 9, runC, 0.04, 0, 0, 0, 0, 1);
-  line(-1.66, -0.38, -1.66, -0.78, 9, runC, 0.04, 0, 0, 0, 0, 1);
-
-  // 礼物袋（车尾）
-  const sack: Array<[number, number]> = [
-    [-3.5, 0.28], [-3.42, 0.56], [-3.2, 0.66], [-2.98, 0.52],
-    [-2.92, 0.3], [-3.0, 0.1], [-3.3, 0.06],
-  ];
-  fill(sack, 60, [0.55, 0.42, 0.24], 0.05, 0, 0, 0, 1);
-
-  // 圣诞老人：坐姿朝前，红袍白胡子垂帽
-  const santaC: [number, number, number] = [0.8, 0.17, 0.15];
-  const torso: Array<[number, number]> = [
-    [-2.58, 0.34], [-2.34, 0.44], [-2.1, 0.4], [-1.98, 0.2],
-    [-2.02, -0.1], [-2.28, -0.2], [-2.54, -0.04], [-2.62, 0.18],
-  ];
-  fill(torso, 90, santaC, 0.05, 0, 0, 0, 1);
-  line(-2.2, 0.34, -1.8, 0.18, 14, santaC, 0.045, 0, 0, 0, 0, 1);
-  put(-1.78, 0.17, [0.92, 0.74, 0.6], 0.045, 0, 0, 0, 0, 0, 1);
-  line(-2.3, -0.05, -1.95, -0.12, 12, [0.28, 0.24, 0.22], 0.045, 0, 0, 0, 0, 1);
-  const headS: Array<[number, number]> = [
-    [-2.4, 0.62], [-2.34, 0.78], [-2.2, 0.82], [-2.1, 0.72], [-2.12, 0.6], [-2.26, 0.55],
-  ];
-  fill(headS, 20, [0.92, 0.74, 0.6], 0.042, 0, 0, 0, 1);
-  const beardS: Array<[number, number]> = [
-    [-2.36, 0.6], [-2.14, 0.62], [-2.08, 0.5], [-2.16, 0.34], [-2.3, 0.4], [-2.36, 0.5],
-  ];
-  fill(beardS, 30, [0.92, 0.88, 0.8], 0.042, 0, 0, 0, 1);
-  const hatS: Array<[number, number]> = [
-    [-2.52, 0.62], [-2.42, 0.84], [-2.26, 0.9], [-2.12, 0.8], [-2.2, 0.72], [-2.36, 0.66],
-  ];
-  fill(hatS, 26, santaC, 0.046, 0, 0, 0, 1);
-  put(-2.08, 0.78, [0.95, 0.92, 0.85], 0.055, 0, 0, 0, 0, 0.6, 1);
-  line(-2.6, 0.12, -2.0, 0.16, 12, [0.2, 0.14, 0.1], 0.04, 0, 0, 0, 0, 1);
-  // 缰绳：手 → 后鹿颈部 → 前鹿头部
-  const reinC: [number, number, number] = [0.75, 0.6, 0.4];
-  line(-1.78, 0.17, 1.2, 0.43, 26, reinC, 0.032, 0, 0, 0, 0, 1);
-  line(1.2, 0.43, 3.5, 0.85, 20, reinC, 0.032, 0, 0, 0, 0, 1);
-  // 车头卷尖挂一只铃铛
-  bell(-1.16, 0.48, 1.2, 1);
-
+  for (let i = 0; i < n; i++) {
+    const edge = SLEIGH_EDGE[i] === 1;
+    const m = (edge ? 1.4 : 1.0) * range(0.85, 1.2) * 1.3;
+    pos.push(SLEIGH_XY[i * 2] / 1000, SLEIGH_XY[i * 2 + 1] / 1000, 0);
+    col.push(
+      (SLEIGH_RGB[i * 3] / 255) * m,
+      (SLEIGH_RGB[i * 3 + 1] / 255) * m,
+      (SLEIGH_RGB[i * 3 + 2] / 255) * m,
+    );
+    siz.push(0.095 * range(0.85, 1.18) * (edge ? 1.15 : 1));
+    ext.push(0, 1);
+  }
+  // 挽具铃铛（金色小连通块检测出的位置）：加大加亮做周期闪光
+  for (const [bx, by] of SLEIGH_BELLS) {
+    pos.push(bx, by, 0.01);
+    col.push(1.3, 1.05, 0.45);
+    siz.push(0.13);
+    ext.push(1, 1);
+  }
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
   g.setAttribute('aColor', new THREE.Float32BufferAttribute(col, 3));
   g.setAttribute('aSize', new THREE.Float32BufferAttribute(siz, 1));
-  g.setAttribute('aRig', new THREE.Float32BufferAttribute(rig, 4));
   g.setAttribute('aExtra', new THREE.Float32BufferAttribute(ext, 2));
   g.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0.4, 0), 12);
   return g;
@@ -2174,8 +2002,8 @@ class TreeInstance implements SceneInstance {
 
     const hh = Math.tan(((this.camera.fov * 0.5) * Math.PI) / 180) * this.camera.position.z;
     const hw = hh * this.camera.aspect;
-    // 缩放和落点都跟着画面走：队形全宽约 7.6、车头离队形原点 3.96，
-    // 要保证 landX≥2（不贴树）且车头不出画 → sc ≤ (hw−2.2)/4.45
+    // 缩放和落点都跟着画面走：队形全宽 7.6、车头离队形原点 3.8，
+    // 要保证 landX≥2（不贴树）且车头不出画 → sc ≤ (hw−2.2)/4.45（系数留了余量）
     const sc = Math.min(1.0, Math.max(0.5, (hw - 2.2) / 4.45));
     const landX = Math.min(5.2, Math.max(2.0, hw - 4.35 * sc));
     const landY = BASE_Y + 0.02 + 0.84 * sc;
