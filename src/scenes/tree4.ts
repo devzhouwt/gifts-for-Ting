@@ -48,6 +48,10 @@ const SHED_EMIT = 8000;
 // 池容量要接得住密度上限 15000 时一次全甩的在飞峰值（约 5000+），否则旧粒子会被中途回收
 const SHED_POOL = 6000;
 
+// 阶段开关（详情页调参面板可切）：挂在模块作用域，实例销毁重建后仍保留；
+// 场景构造时拍快照，所以开关「重进场景才生效」，不打断正在播的画面
+const phaseState = { ceremony: true, snow: true };
+
 /** 高度比例 u(0 尖 → 1 底) 处的树表半径，含分层裙摆 */
 function surfaceRadius(u: number): number {
   const env = MAX_R * Math.pow(u, 0.78);
@@ -841,6 +845,8 @@ class TreeInstance implements SceneInstance {
   private uBulbBoost = { value: 2 };
   private starMat!: THREE.ShaderMaterial;
   private introOn = false;
+  // 构造时从 phaseState 拍下的快照：面板改的是 phaseState，本实例只认快照，重进才生效
+  private ph = { ceremony: true, snow: true };
   private introT = 0;
   private spinGate = 1;
   private spotLocal = new THREE.Vector3();
@@ -906,8 +912,9 @@ class TreeInstance implements SceneInstance {
     const thumb = q.name === 'thumb';
     // 卡片是横向窗口，树按高度构图会偏小，缩略图拉近一点让它占满画面
     this.frame = thumb ? 0.94 : 1;
-    // 缩略图和「减少动效」不放出场仪式，直接是稳定态
-    this.introOn = !thumb && !reducedMotion;
+    // 缩略图和「减少动效」不放出场仪式，直接是稳定态；阶段一关闭时同样直接进稳定态
+    this.ph = { ceremony: phaseState.ceremony, snow: phaseState.snow };
+    this.introOn = !thumb && !reducedMotion && this.ph.ceremony;
     // 缩略图只有几百像素宽，粒子星辉在那里要加亮一档、放大一点才读得出五角星
     this.starBoost = thumb ? 2.8 : 1.75;
     if (this.introOn) {
@@ -922,6 +929,12 @@ class TreeInstance implements SceneInstance {
       this.chargeA = 0;
       this.uSpotI.value = 0;
       this.spinGate = 0;
+    } else if (!thumb) {
+      // 跳过仪式的稳定态：uniform 默认值全是终值，只差星体点亮和积雪开闸
+      // （树已点亮、雪从 0 开始按阶段二开关积累、自转直接可用）
+      this.uIgnite.value = 1;
+      this.snowOn = true;
+      this.snowGateT = 0;
     }
 
     this.camera = new THREE.PerspectiveCamera(42, 1, 0.1, 90);
@@ -1382,6 +1395,60 @@ class TreeInstance implements SceneInstance {
       tooltip.style.display = 'none';
     };
 
+    // 阶段开关行：写的是模块级 phaseState，当前实例只认构造时的快照，所以重进场景才生效
+    const phaseRows: Array<{ label: string; key: 'ceremony' | 'snow'; desc: string }> = [
+      {
+        label: '阶段一 · 出场仪式',
+        key: 'ceremony',
+        desc: '灯珠自下而上点亮 → 星核蓄力引爆 → 全屏亮起的开场流程。关闭后进入场景直接是阶段二开头：树已点亮、雪从 0 开始积。重进场景后生效。',
+      },
+      {
+        label: '阶段二 · 逐渐积雪',
+        key: 'snow',
+        desc: '雪从 0 按积满耗时匀速积到满。关闭后树保持无雪，自转与拖拽旋转不受影响。重进场景后生效。',
+      },
+    ];
+    for (const pr of phaseRows) {
+      const row = document.createElement('div');
+      row.style.cssText = 'margin-bottom:5px;';
+      const head = document.createElement('div');
+      head.style.cssText = 'display:flex;justify-content:space-between;gap:8px;align-items:center;';
+      const name = document.createElement('span');
+      name.textContent = pr.label;
+      name.style.cssText = 'cursor:help;border-bottom:1px dotted rgba(95,227,161,.45);';
+      const sw = document.createElement('span');
+      sw.style.cssText =
+        'flex:none;cursor:pointer;font-size:10px;line-height:1.5;padding:0 9px;' +
+        'border:1px solid rgba(95,227,161,.35);border-radius:999px;';
+      const paint = () => {
+        sw.textContent = phaseState[pr.key] ? '开' : '关';
+        sw.style.color = phaseState[pr.key] ? '#5fe3a1' : '#6d857c';
+      };
+      paint();
+      sw.addEventListener('click', () => {
+        phaseState[pr.key] = !phaseState[pr.key];
+        paint();
+      });
+      const desc = document.createElement('div');
+      desc.textContent = pr.desc;
+      desc.style.cssText =
+        'display:none;color:#7fae98;font-size:10px;line-height:1.5;margin-top:3px;padding-right:2px;';
+      name.addEventListener('click', () => {
+        const open = desc.style.display === 'none';
+        desc.style.display = open ? 'block' : 'none';
+        name.style.color = open ? '#5fe3a1' : '';
+      });
+      row.addEventListener('pointerenter', (e) => {
+        if (e.pointerType === 'mouse') showTip(row, pr.desc);
+      });
+      row.addEventListener('pointerleave', (e) => {
+        if (e.pointerType === 'mouse') hideTip();
+      });
+      head.append(name, sw);
+      row.append(head, desc);
+      content.appendChild(row);
+    }
+
     const rows: Array<{
       key: keyof typeof P;
       label: string;
@@ -1505,7 +1572,7 @@ class TreeInstance implements SceneInstance {
     // 小幅度拖拽完全不影响；转速超过甩雪阈值才算打断——甩雪进行中不积，
     // 闸门被持续刷新，停下后还要再过 delay 才恢复，已积的雪不重来
     const P = this.snowParams;
-    if (this.snowOn && this.dragW <= P.shedW0 && this.t - this.snowGateT >= P.delay) {
+    if (this.snowOn && this.ph.snow && this.dragW <= P.shedW0 && this.t - this.snowGateT >= P.delay) {
       this.uSnow.value = Math.min(1, this.uSnow.value + ctx.dt / P.span);
     }
     this.uProj.value = (ctx.height * 0.5) / Math.tan(((this.camera.fov * 0.5) * Math.PI) / 180);
