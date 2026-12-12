@@ -1796,7 +1796,8 @@ class TreeInstance implements SceneInstance {
         this.yawVel += (inst - this.yawVel) * Math.min(1, ctx.dt * 14);
         this.spinW = dyaw / Math.max(ctx.dt, 1 / 240);
         this.dragW = Math.abs(this.spinW);
-        this.pitchTarget = Math.max(-0.42, Math.min(0.5, this.pitchTarget + inp.dy * 0.0038));
+        // 上下的幅度收小一点：俯仰只是临时观察视角，不需要那么大的行程
+        this.pitchTarget = Math.max(-0.42, Math.min(0.5, this.pitchTarget + inp.dy * 0.003));
       } else {
         this.yaw += this.yawVel * ctx.dt * 3.2;
         this.yawVel *= Math.pow(0.05, ctx.dt);
@@ -1804,6 +1805,8 @@ class TreeInstance implements SceneInstance {
         this.dragW = Math.abs(this.spinW);
         // 自转和卡片同档，否则从卡片点进全屏会像是停了
         this.yaw += ctx.dt * 0.125 * this.motion * this.spinGate;
+        // 松手后俯仰缓慢回正：拖出的俯视/仰视只是临时视角，不留在原地
+        this.pitchTarget += (0 - this.pitchTarget) * Math.min(1, ctx.dt * 1.5);
       }
       this.wasDown = inp.down;
 
