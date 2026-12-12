@@ -945,7 +945,7 @@ function buildBurst(n: number): THREE.BufferGeometry {
 const POOF_POOL = 160;
 const SANTA_WAIT = 0.6;   // 触发后先停半拍再入场
 const SANTA_FLY = 6.6;    // 飞行降落时长
-const SANTA_FLARE = 0.09; // 触地拉飘的抬头角（rad），落地弹簧从这个角回正
+const SANTA_FLARE = 0.035; // 触地拉飘的微抬头角（rad）；再大会让橇尾绕中心下沉插进雪里
 // 点位来自 sleighData.ts（sleigh-team-v2.png 采样）：队形坐标 x 向右（鼻朝 +X）、
 // y 向上、地面接触线 -0.82、全宽 7.6；每点带原图颜色，轮廓带提亮；
 // SLEIGH_RIG 每点 8 槽（×1000）：[髋轴x, 髋轴y, 落地转角, 摆幅, 摆相, 类型, 沿绳u, 刚体]
@@ -2069,11 +2069,13 @@ class TreeInstance implements SceneInstance {
     const sc = Math.min(1.0, Math.max(0.5, (hw - 2.2) / 4.45));
     const landX = Math.min(5.2, Math.max(2.0, hw - 4.35 * sc));
     const landY = BASE_Y + 0.02 + 0.84 * sc;
+    // 末段控制点贴着落点左上方：末切线是 ~-15° 的向右下浅滑翔（旧版 c2 挂在远右侧，
+    // 末切线变成向左下俯冲，鹿鼻以 -50° 插进雪线再整体转平）。俯冲段 z<-2.3 藏在树后压暗区
     const path = {
       p0: new THREE.Vector3(-hw - 1.2, hh * 1.15, -2.6),
       c1: new THREE.Vector3(-hw * 0.35, hh * 0.72, -2.9),
       m: new THREE.Vector3(0.2, 0.9, -3.2),
-      c2: new THREE.Vector3(hw * 0.8, hh * 0.42, -1.2),
+      c2: new THREE.Vector3(landX - 1.2 * sc, landY + 0.32 * sc, -2.5),
       e: new THREE.Vector3(landX, landY, 0.9),
     };
     this.sleighPath = path;
@@ -2134,10 +2136,12 @@ class TreeInstance implements SceneInstance {
       }
       this.sleighTan.sub(this.sleighTan2);
       const ang = Math.atan2(this.sleighTan.y, this.sleighTan.x);
-      // 俯冲姿态随航迹切线倾斜；临触地拉飘改成微微抬头，
-      // 剩下的回正不在这里拧，交给触地后的落地弹簧，避免"头朝下突然转平"的定格感
-      const flare = q > 0.75 ? Math.min(1, (q - 0.75) / 0.17) : 0;
-      g.rotation.z = ang * 0.5 * (1 - flare) + SANTA_FLARE * flare;
+      // 姿态跟切线但封顶：7.6 宽的长队形绕中心转，俯角过陡鹿鼻会戳进雪线
+      const pitch = Math.max(-0.35, Math.min(0.2, ang * 0.5));
+      // 拉飘要在还在前移时提前完成（q0.7-0.85）：缓动尾段几乎悬停，
+      // 拖到悬停里做就是"原地转平"；q0.85 后保持微抬头姿态滑到触地
+      const flare = q > 0.7 ? Math.min(1, (q - 0.7) / 0.15) : 0;
+      g.rotation.z = pitch * (1 - flare) + SANTA_FLARE * flare;
       g.position.copy(this.sleighPos);
       // 腿一直跑到触地，落地后再收势（滑行中还在跑几步）
       u.uGallop.value = 1;
