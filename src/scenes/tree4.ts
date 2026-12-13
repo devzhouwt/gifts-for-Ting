@@ -975,6 +975,9 @@ const Q_LAND = 0.8;        // 触地进度点：缓动尾段 q0.8 后全程只�
 const BOUND_W = 6.0;       // 奔月腾跃角频率（rad/s）：一次腾跃 ~1.05s，路径弹跳与腿剪式对摆共用此时钟
 const BOUND_A = 0.42;      // 腾跃幅度（队形单位×sc）：沿轨迹法线的正弦弹跳
 const BOUND_PITCH = 0.09;  // 腾跃俯仰摆动：升弧抬头、降弧低头
+const SLIDE_V0 = 2.2;      // 触地滑行初速（队形单位/s）：参考视频触地后橇底贴雪滑行 ~0.9s 才停稳
+const SLIDE_DECAY = 3.2;   // 滑行速度指数衰减率：总滑距 ≈ V0/DECAY ≈ 0.7 队形单位
+const SLIDE_T = 0.95;      // 滑行减速到位后才开始收腿站立（秒）
 // 点位来自 sleighData.ts（sleigh-team-v2.png 采样）：队形坐标 x 向右（鼻朝 +X）、
 // y 向上、地面接触线 -0.82、全宽 7.6；每点带原图颜色，轮廓带提亮；
 // SLEIGH_RIG 每点 8 槽（×1000），类型槽 6：1000=大腿 / 2000=缰绳 / 3000=小腿
@@ -2213,18 +2216,22 @@ class TreeInstance implements SceneInstance {
         this.santaLanded = true;
         this.poofBurst();
       }
-      // 触地咯噔：贴地瞬间短促下压回弹随即完全静止；腿 0.2s 内从奔跑
-      // 收拢成站立（park 竖直角），不保持奔跑姿势、也不做落地滑行
+      // 触地咯噔：贴地瞬间短促下压回弹。触地后橇底贴雪面向前滑行减速（~0.9s），
+      // 滑行期间鹿腿保持奔跑（uBound 继续推进），滑停后才收拢成站立——
+      // 急刹车站定生硬，滑行缓冲才有完整"降落"感（参考视频三段式落地）
       const s = Math.max(0, tf - Q_LAND * SANTA_FLY);
       const decay = Math.exp(-6.5 * s);
       const sc = g.scale.x;
+      const slide = (SLIDE_V0 / SLIDE_DECAY) * (1 - Math.exp(-SLIDE_DECAY * s));
+      this.boundPhase += dt * BOUND_W;
+      u.uBound.value = this.boundPhase;
       g.rotation.z = SANTA_FLARE * decay * Math.cos(11 * s);
       g.position.set(
-        path.e.x,
+        path.e.x + slide * sc,
         path.e.y - 0.09 * sc * decay * Math.sin(11 * s),
         path.e.z,
       );
-      u.uGallop.value = Math.max(0, 1 - s / 0.2);
+      u.uGallop.value = Math.max(0, 1 - Math.max(0, s - SLIDE_T) / 0.25);
       u.uGlow.value = 1;
       if (this.sleighPoolMat) {
         this.sleighPoolMat.uniforms.uI.value = Math.min(1, s / 0.6);
