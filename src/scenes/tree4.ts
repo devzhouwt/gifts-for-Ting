@@ -311,8 +311,8 @@ const SLEIGH_V = /* glsl */ `
   attribute vec3 aColor;
   attribute float aSize;
   attribute float aGlint;
-  attribute vec4 aRigA;   // 腿：髋轴 xy / 落地转角 / 摆幅；缰绳：u=0 端刚体 / u=1 端刚体 / 0 / 0
-  attribute vec4 aRigB;   // 腿摆相 / 类型（0 普通 1 腿 2 缰绳）/ 腿:飞行基准角·缰绳:沿绳u / 刚体（1 橇 2 鹿）
+  attribute vec4 aRigA;   // 大腿：髋轴 xy / 落地转角 / 摆幅；小腿：髋轴 xy / 膝 xy；缰绳：u=0 端刚体 / u=1 端刚体 / 0 / 0
+  attribute vec4 aRigB;   // 摆相 / 类型（0 普通 1 大腿 2 缰绳 3 小腿）/ 腿:飞行基准角·缰绳:沿绳u / 刚体（1 橇 2 鹿；小腿为落地转角）
   attribute float aRigC;  // 腿：飞行基准角（前腿 +0.9 前伸 / 后腿 −0.9 后蹬），其余点为 0
   uniform float uTime;
   uniform float uBound;   // 奔月腾跃相位：路径弹跳（CPU）与腿剪式对摆（GPU）共用同一时钟
@@ -346,16 +346,26 @@ const SLEIGH_V = /* glsl */ `
   void main() {
     vec2 p = position.xy;
     float kind = aRigB.y;
-    if (kind > 0.5 && kind < 1.5) {
-      // 奔月腾跃：前腿 0 / 后腿 π 反相剪式对摆，腾空顶点四腿全伸展
-      float swing = sin(uBound + aRigB.x) * aRigA.w * uGallop;
-      float ang = aRigA.z * (1.0 - uGallop) + (aRigC + swing) * uGallop;
-      vec2 rel = p - aRigA.xy;
+    if (kind > 2.5) {
+      // 小腿：先随大腿绕髋转（大腿摆幅由基准角符号推：后 0.6 / 前 0.55），再绕已移动的膝折角弯折；
+      // g=0 时合成变换退化为整腿绕髋的 park 刚转，站立姿不变
+      float tamp = aRigC < 0.0 ? 0.6 : 0.55;
+      float swing = sin(uBound + aRigB.x) * tamp * uGallop;
+      float ang = aRigB.w * (1.0 - uGallop) + (aRigC + swing) * uGallop;
+      float kbase = aRigC < 0.0 ? 0.3 : -0.45;                // 膝折偏置：后膝前顶 / 前膝后收，像收腿发力
+      float kamp = aRigC > 0.0 && aRigB.x > 0.0 ? 0.85 : 0.7; // 远前腿膝幅更大，破对内视觉融合
+      float kang = uGallop * (kbase + kamp * sin(uBound + aRigB.x - 0.9));
+      vec2 hip = aRigA.xy;
+      vec2 knee = aRigA.zw;
       float ca = cos(ang);
       float sa = sin(ang);
-      p = aRigA.xy + vec2(rel.x * ca - rel.y * sa, rel.x * sa + rel.y * ca);
-    }
-    if (kind > 1.5) {
+      vec2 k1 = hip + vec2((knee.x - hip.x) * ca - (knee.y - hip.y) * sa,
+                           (knee.x - hip.x) * sa + (knee.y - hip.y) * ca);
+      vec2 rel = p - knee;
+      float cb = cos(ang + kang);
+      float sb = sin(ang + kang);
+      p = k1 + vec2(rel.x * cb - rel.y * sb, rel.x * sb + rel.y * cb);
+    } else if (kind > 1.5) {
       // 缰绳：两端各跟所属刚体，中间按 u 混合，再叠中段下垂
       float w0 = step(1.5, aRigA.x);
       float w1 = step(1.5, aRigA.y);
@@ -363,6 +373,14 @@ const SLEIGH_V = /* glsl */ `
       vec2 d1 = mix(sleighBody(p), deerBody(p), w1) - p;
       p += mix(d0, d1, aRigB.z);
       p.y -= (0.05 + 0.04 * sin(uTime * 1.9)) * sin(3.1416 * aRigB.z) * (0.35 + 0.65 * uGallop);
+    } else if (kind > 0.5) {
+      // 大腿：绕髋轴摆（奔月腾跃：前 0 / 后 π 反相剪式对摆，腾空顶点四腿全伸展）
+      float swing = sin(uBound + aRigB.x) * aRigA.w * uGallop;
+      float ang = aRigA.z * (1.0 - uGallop) + (aRigC + swing) * uGallop;
+      vec2 rel = p - aRigA.xy;
+      float ca = cos(ang);
+      float sa = sin(ang);
+      p = aRigA.xy + vec2(rel.x * ca - rel.y * sa, rel.x * sa + rel.y * ca);
     } else {
       p = aRigB.w < 1.5 ? sleighBody(p) : deerBody(p);
     }
@@ -955,10 +973,12 @@ const BOUND_A = 0.42;      // 腾跃幅度（队形单位×sc）：沿轨迹法�
 const BOUND_PITCH = 0.09;  // 腾跃俯仰摆动：升弧抬头、降弧低头
 // 点位来自 sleighData.ts（sleigh-team-v2.png 采样）：队形坐标 x 向右（鼻朝 +X）、
 // y 向上、地面接触线 -0.82、全宽 7.6；每点带原图颜色，轮廓带提亮；
-// SLEIGH_RIG 每点 8 槽（×1000）：[髋轴x, 髋轴y, 落地转角, 摆幅, 摆相, 类型, 腿:飞行基准角 / 缰绳:沿绳u, 刚体]
-// （腿为源图逐腿条带，每鹿 4 条：后腿对按蹄缝拆分、前腿对=宽近腿+窄远腿，绕各自髋轴摆动，
-// 对内摆相差 ±0.25rad；槽 6 飞行基准角：前腿 +900 前伸、后腿 -900 后蹬，构成奔月腾跃剪式对摆；
-// 缰绳的刚体槽为 0，两端所属刚体记在髋轴槽）
+// SLEIGH_RIG 每点 8 槽（×1000），类型槽 6：1000=大腿 / 2000=缰绳 / 3000=小腿
+// （大腿槽=[髋轴x, 髋轴y, 落地转角, 摆幅, 摆相, 类型, 飞行基准角, 刚体]；
+//  小腿槽=[髋轴x, 髋轴y, 膝x, 膝y, 摆相, 类型, 飞行基准角, 落地转角]，大腿摆幅由基准角符号推）；
+// 腿为源图逐腿条带，每鹿 4 条：后腿对按蹄缝拆分、前腿对=宽近腿+窄远腿，按膝线拆成大腿/小腿两组点，
+// 对内摆相差 ±0.25rad；飞行基准角：前腿 +900 前伸、后腿 -900 后蹬，构成奔月腾跃剪式对摆；
+// 小腿绕已随大腿移动的膝折角合成摆动；缰绳的刚体槽为 0，两端所属刚体记在髋轴槽
 // SLEIGH_SPLIT 为橇/鹿两组刚体的分割线
 function buildSleighFormation(): THREE.BufferGeometry {
   const n = SLEIGH_EDGE.length;
@@ -983,7 +1003,7 @@ function buildSleighFormation(): THREE.BufferGeometry {
     const k = i * 8;
     rigA.push(SLEIGH_RIG[k] / 1000, SLEIGH_RIG[k + 1] / 1000, SLEIGH_RIG[k + 2] / 1000, SLEIGH_RIG[k + 3] / 1000);
     rigB.push(SLEIGH_RIG[k + 4] / 1000, SLEIGH_RIG[k + 5] / 1000, SLEIGH_RIG[k + 6] / 1000, SLEIGH_RIG[k + 7] / 1000);
-    rigC.push(SLEIGH_RIG[k + 5] === 1000 ? SLEIGH_RIG[k + 6] / 1000 : 0);
+    rigC.push(SLEIGH_RIG[k + 5] === 1000 || SLEIGH_RIG[k + 5] === 3000 ? SLEIGH_RIG[k + 6] / 1000 : 0);
   }
   // 挽具铃铛（金色小连通块检测出的位置）：加大加亮做周期闪光
   for (const [bx, by] of SLEIGH_BELLS) {
