@@ -312,9 +312,10 @@ const SLEIGH_V = /* glsl */ `
   attribute float aSize;
   attribute float aGlint;
   attribute vec4 aRigA;   // 腿：髋轴 xy / 落地转角 / 摆幅；缰绳：u=0 端刚体 / u=1 端刚体 / 0 / 0
-  attribute vec4 aRigB;   // 腿摆相 / 类型（0 普通 1 腿 2 缰绳）/ 腿:旧版奔跑park·缰绳:沿绳u / 刚体（1 橇 2 鹿）
-  attribute float aRigC;  // 腿：飞行迈步角（站立 park − 旧版奔跑 park），其余点为 0
+  attribute vec4 aRigB;   // 腿摆相 / 类型（0 普通 1 腿 2 缰绳）/ 腿:飞行基准角·缰绳:沿绳u / 刚体（1 橇 2 鹿）
+  attribute float aRigC;  // 腿：飞行基准角（前腿 +0.9 前伸 / 后腿 −0.9 后蹬），其余点为 0
   uniform float uTime;
+  uniform float uBound;   // 奔月腾跃相位：路径弹跳（CPU）与腿剪式对摆（GPU）共用同一时钟
   uniform float uProj;
   uniform float uGallop;
   uniform float uGlow;
@@ -346,7 +347,8 @@ const SLEIGH_V = /* glsl */ `
     vec2 p = position.xy;
     float kind = aRigB.y;
     if (kind > 0.5 && kind < 1.5) {
-      float swing = sin(uTime * 7.0 + aRigB.x) * aRigA.w * uGallop;
+      // 奔月腾跃：前腿 0 / 后腿 π 反相剪式对摆，腾空顶点四腿全伸展
+      float swing = sin(uBound + aRigB.x) * aRigA.w * uGallop;
       float ang = aRigA.z * (1.0 - uGallop) + (aRigC + swing) * uGallop;
       vec2 rel = p - aRigA.xy;
       float ca = cos(ang);
@@ -948,10 +950,14 @@ const SANTA_WAIT = 0.6;   // 触发后先停半拍再入场
 const SANTA_FLY = 6.6;    // 飞行降落时长
 const SANTA_FLARE = 0.035; // 触地拉飘的微抬头角（rad）；再大会让橇尾绕中心下沉插进雪里
 const Q_LAND = 0.8;        // 触地进度点：缓动尾段 q0.8 后全程只剩 ~2% 位移（贴地悬停），直接算落地
+const BOUND_W = 6.0;       // 奔月腾跃角频率（rad/s）：一次腾跃 ~1.05s，路径弹跳与腿剪式对摆共用此时钟
+const BOUND_A = 0.42;      // 腾跃幅度（队形单位×sc）：沿轨迹法线的正弦弹跳
+const BOUND_PITCH = 0.09;  // 腾跃俯仰摆动：升弧抬头、降弧低头
 // 点位来自 sleighData.ts（sleigh-team-v2.png 采样）：队形坐标 x 向右（鼻朝 +X）、
 // y 向上、地面接触线 -0.82、全宽 7.6；每点带原图颜色，轮廓带提亮；
-// SLEIGH_RIG 每点 8 槽（×1000）：[髋轴x, 髋轴y, 落地转角, 摆幅, 摆相, 类型, 腿:旧版奔跑park / 缰绳:沿绳u, 刚体]
-// （腿是腹线以下整条条带，绕腿根髋轴一体摆动；缰绳的刚体槽为 0，两端所属刚体记在髋轴槽）
+// SLEIGH_RIG 每点 8 槽（×1000）：[髋轴x, 髋轴y, 落地转角, 摆幅, 摆相, 类型, 腿:飞行基准角 / 缰绳:沿绳u, 刚体]
+// （腿是腹线以下整条条带，绕腿根髋轴一体摆动；槽 6 飞行基准角：前腿 +900 前伸、后腿 -900 后蹬，
+// 配前腿摆相 0 / 后腿摆相 π 的剪式对摆构成奔月腾跃；缰绳的刚体槽为 0，两端所属刚体记在髋轴槽）
 // SLEIGH_SPLIT 为橇/鹿两组刚体的分割线
 function buildSleighFormation(): THREE.BufferGeometry {
   const n = SLEIGH_EDGE.length;
@@ -976,7 +982,7 @@ function buildSleighFormation(): THREE.BufferGeometry {
     const k = i * 8;
     rigA.push(SLEIGH_RIG[k] / 1000, SLEIGH_RIG[k + 1] / 1000, SLEIGH_RIG[k + 2] / 1000, SLEIGH_RIG[k + 3] / 1000);
     rigB.push(SLEIGH_RIG[k + 4] / 1000, SLEIGH_RIG[k + 5] / 1000, SLEIGH_RIG[k + 6] / 1000, SLEIGH_RIG[k + 7] / 1000);
-    rigC.push(SLEIGH_RIG[k + 5] === 1000 ? (SLEIGH_RIG[k + 2] - SLEIGH_RIG[k + 6]) / 1000 : 0);
+    rigC.push(SLEIGH_RIG[k + 5] === 1000 ? SLEIGH_RIG[k + 6] / 1000 : 0);
   }
   // 挽具铃铛（金色小连通块检测出的位置）：加大加亮做周期闪光
   for (const [bx, by] of SLEIGH_BELLS) {
@@ -1093,6 +1099,7 @@ class TreeInstance implements SceneInstance {
   private sleighPos = new THREE.Vector3();
   private sleighTan = new THREE.Vector3();
   private sleighTan2 = new THREE.Vector3();
+  private boundPhase = 0;
   private poofGeo?: THREE.BufferGeometry;
   private poofMat?: THREE.ShaderMaterial;
   private poofA?: THREE.BufferAttribute;
@@ -2018,6 +2025,7 @@ class TreeInstance implements SceneInstance {
           uTime: this.uTime,
           uProj: this.uProj,
           uGallop: { value: 0 },
+          uBound: { value: 0 },
           uGlow: { value: 0 },
         },
         transparent: true,
@@ -2098,6 +2106,8 @@ class TreeInstance implements SceneInstance {
     g!.visible = true;
     mat!.uniforms.uGlow.value = 0;
     mat!.uniforms.uGallop.value = 0;
+    mat!.uniforms.uBound.value = 0;
+    this.boundPhase = 0;
     if (this.sleighPoolMat) this.sleighPoolMat.uniforms.uI.value = 0;
     for (let i = 0; i < POOF_POOL; i++) this.poofLife[i] = 0;
     if (this.poofA) this.poofA.needsUpdate = true;
@@ -2148,7 +2158,19 @@ class TreeInstance implements SceneInstance {
       // 拉飘要在还在前移时提前完成（q0.65-0.8）：缓动尾段几乎悬停，
       // 拖到悬停里做就是"原地转平"；q0.8 后保持微抬头姿态直到触地
       const flare = q > 0.65 ? Math.min(1, (q - 0.65) / 0.15) : 0;
-      g.rotation.z = pitch * (1 - flare) + SANTA_FLARE * flare;
+      // 奔月腾跃：整队沿轨迹法线一跳一跳地下落，升弧抬头、降弧低头；
+      // 腿剪式对摆（uBound）与弹跳共用此时钟——腾空顶点正是四腿全伸展的奔月姿；
+      // 拉平段（q0.55→0.68）弹跳收敛归零，最后以拉飘滑进触地
+      this.boundPhase += dt * BOUND_W;
+      u.uBound.value = this.boundPhase;
+      const bd = Math.min(1, Math.max(0, (q - 0.55) / 0.13));
+      const env = 1 - bd * bd * (3 - 2 * bd);
+      const tl = Math.hypot(this.sleighTan.x, this.sleighTan.y) || 1;
+      const hop = Math.sin(this.boundPhase) * BOUND_A * g.scale.x * env;
+      this.sleighPos.x += (-this.sleighTan.y / tl) * hop;
+      this.sleighPos.y += (this.sleighTan.x / tl) * hop;
+      g.rotation.z =
+        pitch * (1 - flare) + SANTA_FLARE * flare + BOUND_PITCH * Math.cos(this.boundPhase) * env;
       g.position.copy(this.sleighPos);
       // 腿一直跑到触地，落地后立刻收势站立
       u.uGallop.value = 1;
