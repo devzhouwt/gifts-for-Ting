@@ -1011,8 +1011,11 @@ function buildSleighFormation(): THREE.BufferGeometry {
   const poseArr = new Float32Array((n + SLEIGH_BELLS.length) * 2);
   // 同一条腿的 thigh/shin 点共享同一髋坐标（×1000 整数做键）——按髋聚类成腿，
   // 前/后腿各自按髋 x 排序：x 小 = 近腿（源图宽条带）、x 大 = 远腿；
-  // 轨迹槽：0 后近 / 1 后远 / 2 前近 / 3 前远，+4 为前鹿同构槽（播放时偏移半周期）
-  const legMap = new Map<number, { pts: number[]; rear: boolean }>();
+  // 轨迹槽：0 后近 / 1 后远 / 2 前近 / 3 前远，+4 为前鹿同构槽（播放时偏移半周期）。
+  // thT/thS = 该腿大腿段（膝−髋）与小腿段（点云−膝）在源站立图里的初始方向（队形系 rad）：
+  // 视频姿态表的角是绝对方向角，写入 aPose 前必须扣掉初始方向变成旋转增量，
+  // 否则表值会叠加在源图腿向上（后腿翻到水平后方来回翻转 = 倒腿抽搐）
+  const legMap = new Map<number, { pts: number[]; rear: boolean; thT: number; thS: number }>();
   for (let i = 0; i < n; i++) {
     const k = i * 8;
     const kind = SLEIGH_RIG[k + 5];
@@ -1020,16 +1023,32 @@ function buildSleighFormation(): THREE.BufferGeometry {
     const hkey = SLEIGH_RIG[k];
     let e = legMap.get(hkey);
     if (!e) {
-      e = { pts: [], rear: SLEIGH_RIG[k + 6] < 0 };
+      e = { pts: [], rear: SLEIGH_RIG[k + 6] < 0, thT: -Math.PI / 2, thS: -Math.PI / 2 };
       legMap.set(hkey, e);
     }
     e.pts.push(i);
   }
-  const legGroups: Array<{ pts: number[]; track: number }> = [];
+  for (const e of legMap.values()) {
+    const sh = e.pts.find(i => SLEIGH_RIG[i * 8 + 5] === 3000);
+    if (sh === undefined) continue;
+    const k = sh * 8;
+    const kx = SLEIGH_RIG[k + 2] / 1000;
+    const ky = SLEIGH_RIG[k + 3] / 1000;
+    e.thT = Math.atan2(ky - SLEIGH_RIG[k + 1] / 1000, kx - SLEIGH_RIG[k] / 1000);
+    let sx = 0;
+    let sy = 0;
+    for (const i of e.pts) {
+      if (SLEIGH_RIG[i * 8 + 5] !== 3000) continue;
+      sx += SLEIGH_XY[i * 2] / 1000 - kx;
+      sy += SLEIGH_XY[i * 2 + 1] / 1000 - ky;
+    }
+    e.thS = Math.atan2(sy, sx);
+  }
+  const legGroups: Array<{ pts: number[]; track: number; thT: number; thS: number }> = [];
   const rears = [...legMap.entries()].filter(([, e]) => e.rear).sort((a, b) => a[0] - b[0]);
   const fronts = [...legMap.entries()].filter(([, e]) => !e.rear).sort((a, b) => a[0] - b[0]);
-  rears.forEach(([, e], j) => legGroups.push({ pts: e.pts, track: (j < 2 ? 0 : 4) + (j % 2) }));
-  fronts.forEach(([, e], j) => legGroups.push({ pts: e.pts, track: (j < 2 ? 2 : 6) + (j % 2) }));
+  rears.forEach(([, e], j) => legGroups.push({ pts: e.pts, track: (j < 2 ? 0 : 4) + (j % 2), thT: e.thT, thS: e.thS }));
+  fronts.forEach(([, e], j) => legGroups.push({ pts: e.pts, track: (j < 2 ? 2 : 6) + (j % 2), thT: e.thT, thS: e.thS }));
   for (let i = 0; i < n; i++) {
     const edge = SLEIGH_EDGE[i] === 1;
     const m = (edge ? 1.4 : 1.0) * range(0.85, 1.2) * 1.3;
@@ -1166,7 +1185,7 @@ class TreeInstance implements SceneInstance {
   private boundPhase = 0;
   private legPhase = 0;
   private sleighPose?: THREE.BufferAttribute;
-  private legGroups?: Array<{ pts: number[]; track: number }>;
+  private legGroups?: Array<{ pts: number[]; track: number; thT: number; thS: number }>;
   private poofGeo?: THREE.BufferGeometry;
   private poofMat?: THREE.ShaderMaterial;
   private poofA?: THREE.BufferAttribute;
@@ -2086,7 +2105,7 @@ class TreeInstance implements SceneInstance {
     if (!this.sleigh) {
       const geo = buildSleighFormation();
       this.sleighPose = geo.getAttribute('aPose') as THREE.BufferAttribute;
-      this.legGroups = geo.userData.legGroups as Array<{ pts: number[]; track: number }>;
+      this.legGroups = geo.userData.legGroups as Array<{ pts: number[]; track: number; thT: number; thS: number }>;
       this.sleighMat = new THREE.ShaderMaterial({
         vertexShader: SLEIGH_V,
         fragmentShader: SLEIGH_F,
@@ -2195,8 +2214,10 @@ class TreeInstance implements SceneInstance {
     );
   }
 
-  // 腿姿态查表：LEG_POSE 相邻帧 smoothstep 插值写回 aPose（x=大腿角 / y=膝折角）。
-  // 前鹿（track 4-7）偏移半周期与后鹿交替跨步；远前腿（track 3/7）恒加前倾偏移。
+  // 腿姿态查表：LEG_POSE 相邻帧 smoothstep 插值。表值是绝对腿方向角（队形系，−π/2=竖直），
+  // 写回前扣掉该腿源图初始方向变成旋转增量：大腿增量 = 表角 − thT，
+  // 膝折增量 = 表折角 + (thT − thS)（补上站立图大腿/小腿段方向差，播放时小腿绝对方向才等于表值）。
+  // 前鹿（track 4-7）偏移半周期与后鹿交替跨步；远前腿（track%4==3）恒加前倾偏移。
   private updateLegPose(): void {
     const attr = this.sleighPose;
     const groups = this.legGroups;
@@ -2217,9 +2238,11 @@ class TreeInstance implements SceneInstance {
       let a = row0[col * 2] + (row1[col * 2] - row0[col * 2]) * w;
       const kk = row0[col * 2 + 1] + (row1[col * 2 + 1] - row0[col * 2 + 1]) * w;
       if (base === 3) a += LEG_FRONT_FAR_OFF;
+      const aT = a - gr.thT;
+      const kS = kk + gr.thT - gr.thS;
       for (const pi of gr.pts) {
-        arr[pi * 2] = a;
-        arr[pi * 2 + 1] = kk;
+        arr[pi * 2] = aT;
+        arr[pi * 2 + 1] = kS;
       }
     }
     attr.needsUpdate = true;
