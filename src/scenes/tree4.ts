@@ -313,6 +313,7 @@ const SLEIGH_V = /* glsl */ `
   attribute float aGlint;
   attribute vec4 aRigA;   // 腿：髋轴 xy / 落地转角 / 摆幅；缰绳：u=0 端刚体 / u=1 端刚体 / 0 / 0
   attribute vec4 aRigB;   // 腿摆相 / 类型（0 普通 1 腿 2 缰绳）/ 沿绳 u / 刚体（1 橇 2 鹿）
+  attribute float aRigC;  // 腿：飞行奔跑角（数据 park − 旧版奔跑图 park），飞行时腿转回迈步姿态
   uniform float uTime;
   uniform float uProj;
   uniform float uGallop;
@@ -346,7 +347,7 @@ const SLEIGH_V = /* glsl */ `
     float kind = aRigB.y;
     if (kind > 0.5 && kind < 1.5) {
       float swing = sin(uTime * 7.0 + aRigB.x) * aRigA.w * uGallop;
-      float ang = aRigA.z * (1.0 - uGallop) + swing;
+      float ang = aRigA.z * (1.0 - uGallop) + (aRigC + swing) * uGallop;
       vec2 rel = p - aRigA.xy;
       float ca = cos(ang);
       float sa = sin(ang);
@@ -959,6 +960,30 @@ function buildSleighFormation(): THREE.BufferGeometry {
   const ext: number[] = [];
   const rigA: number[] = [];
   const rigB: number[] = [];
+  // 飞行奔跑姿态：站立图里的 park 全是竖直角，原图的迈步角丢了；这里按髋 x 升序
+  // 把 8 个腿组（前腿碎块各占一组）对齐回旧版奔跑图 sleighData 逐腿的 park，
+  // uGallop=1 时腿转到 park_new − park_old 即旧版迈步方向，落地仍收回到站立 park
+  const LEG_FLIGHT_PARK = [0.61, 0.423, 0.398, 0.398, 0.605, 0.433, 0.427, 0.427];
+  const flight = new Array<number>(n).fill(0);
+  {
+    const groups = new Map<string, { hx: number; park: number; idx: number[] }>();
+    for (let i = 0; i < n; i++) {
+      const k = i * 8;
+      if (SLEIGH_RIG[k + 5] !== 1000) continue;
+      const key = `${SLEIGH_RIG[k]},${SLEIGH_RIG[k + 1]}`;
+      let gr = groups.get(key);
+      if (!gr) {
+        gr = { hx: SLEIGH_RIG[k], park: SLEIGH_RIG[k + 2] / 1000, idx: [] };
+        groups.set(key, gr);
+      }
+      gr.idx.push(i);
+    }
+    [...groups.values()].sort((a, b) => a.hx - b.hx).forEach((gr, gi) => {
+      const off = gr.park - LEG_FLIGHT_PARK[gi];
+      for (const i of gr.idx) flight[i] = off;
+    });
+  }
+  const rigC: number[] = [];
   for (let i = 0; i < n; i++) {
     const edge = SLEIGH_EDGE[i] === 1;
     const m = (edge ? 1.4 : 1.0) * range(0.85, 1.2) * 1.3;
@@ -973,6 +998,7 @@ function buildSleighFormation(): THREE.BufferGeometry {
     const k = i * 8;
     rigA.push(SLEIGH_RIG[k] / 1000, SLEIGH_RIG[k + 1] / 1000, SLEIGH_RIG[k + 2] / 1000, SLEIGH_RIG[k + 3] / 1000);
     rigB.push(SLEIGH_RIG[k + 4] / 1000, SLEIGH_RIG[k + 5] / 1000, SLEIGH_RIG[k + 6] / 1000, SLEIGH_RIG[k + 7] / 1000);
+    rigC.push(flight[i]);
   }
   // 挽具铃铛（金色小连通块检测出的位置）：加大加亮做周期闪光
   for (const [bx, by] of SLEIGH_BELLS) {
@@ -982,6 +1008,7 @@ function buildSleighFormation(): THREE.BufferGeometry {
     ext.push(1);
     rigA.push(0, 0, 0, 0);
     rigB.push(0, 0, 0, bx < SLEIGH_SPLIT ? 1 : 2);
+    rigC.push(0);
   }
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
@@ -990,6 +1017,7 @@ function buildSleighFormation(): THREE.BufferGeometry {
   g.setAttribute('aGlint', new THREE.Float32BufferAttribute(ext, 1));
   g.setAttribute('aRigA', new THREE.Float32BufferAttribute(rigA, 4));
   g.setAttribute('aRigB', new THREE.Float32BufferAttribute(rigB, 4));
+  g.setAttribute('aRigC', new THREE.Float32BufferAttribute(rigC, 1));
   g.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0.4, 0), 12);
   return g;
 }
