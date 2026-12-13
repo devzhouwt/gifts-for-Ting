@@ -352,9 +352,13 @@ const SLEIGH_V = /* glsl */ `
       float tamp = aRigC < 0.0 ? 0.6 : 0.55;
       float swing = sin(uBound + aRigB.x) * tamp * uGallop;
       float ang = aRigB.w * (1.0 - uGallop) + (aRigC + swing) * uGallop;
-      float kbase = aRigC < 0.0 ? 0.3 : -0.45;                // 膝折偏置：后膝前顶 / 前膝后收，像收腿发力
+      float rear = step(aRigC, 0.0); // 1=后腿 / 0=前腿（小腿点的飞行基准角只有 ±0.9）
+      float s = sin(uBound + aRigB.x);
+      // 膝折脉冲：只在收腿半周折叠（后腿 sin>0 / 前腿 sin<0），伸展相完全打直成刚性杆——
+      // 连续正弦+相位滞后会让小腿全程甩动像面条，脉冲式收放才有 bound 奔跑的脆劲
+      float pulse = rear * max(0.0, s) * max(0.0, s) + (1.0 - rear) * max(0.0, -s) * max(0.0, -s);
       float kamp = aRigC > 0.0 && aRigB.x > 0.0 ? 0.85 : 0.7; // 远前腿膝幅更大，破对内视觉融合
-      float kang = uGallop * (kbase + kamp * sin(uBound + aRigB.x - 0.9));
+      float kang = uGallop * ((rear * 2.0 - 1.0) * (0.1 + kamp * pulse));
       vec2 hip = aRigA.xy;
       vec2 knee = aRigA.zw;
       float ca = cos(ang);
