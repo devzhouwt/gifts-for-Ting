@@ -51,7 +51,7 @@ const SHED_POOL = 6000;
 
 // 阶段开关（详情页调参面板可切）：挂在模块作用域，实例销毁重建后仍保留；
 // 场景构造时拍快照，所以开关「重进场景才生效」，不打断正在播的画面
-const phaseState = { ceremony: false, snow: true, sleigh: true };
+const phaseState = { ceremony: false, snow: false, sleigh: true };
 
 /** 高度比例 u(0 尖 → 1 底) 处的树表半径，含分层裙摆 */
 function surfaceRadius(u: number): number {
@@ -1243,6 +1243,12 @@ class TreeInstance implements SceneInstance {
       this.snowOn = true;
       this.snowGateT = 0;
     }
+    if (!this.ph.snow) {
+      // 阶段二跳过：不做逐渐积雪，树直接以满雪状态出现；
+      // 快转仍可甩落积雪（甩掉不回补），snowMaxHit 直接置位让阶段三彩蛋甩净即触发
+      this.uSnow.value = 1;
+      this.snowMaxHit = true;
+    }
 
     this.camera = new THREE.PerspectiveCamera(42, 1, 0.1, 90);
     this.camera.position.set(0, this.camY, this.dist);
@@ -1712,12 +1718,12 @@ class TreeInstance implements SceneInstance {
       {
         label: '阶段二 · 逐渐积雪',
         key: 'snow',
-        desc: '雪从 0 按积满耗时匀速积到满。关闭后树保持无雪，自转与拖拽旋转不受影响。重进场景后生效。',
+        desc: '雪从 0 按积满耗时匀速积到满。关闭后不做逐渐积雪，树直接以满雪状态出现，快转甩落的雪不会回补。重进场景后生效。',
       },
       {
         label: '阶段三 · 驯鹿车',
         key: 'sleigh',
-        desc: '彩蛋：积雪到满之后把雪完全甩净，驯鹿车载着圣诞老人降落到树旁常驻。没积满就甩、或甩得不彻底都不会触发；每次进入场景可重新达成。预演按钮随时重放降落。关闭后不再触发。重进场景后生效。',
+        desc: '彩蛋：积雪到满之后把雪完全甩净，驯鹿车载着圣诞老人降落到树旁常驻。没积满就甩、或甩得不彻底都不会触发（阶段二关闭时初始即满雪，直接甩净即可触发）；每次进入场景可重新达成。预演按钮随时重放降落。关闭后不再触发。重进场景后生效。',
       },
     ];
     for (const pr of phaseRows) {
