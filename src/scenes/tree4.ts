@@ -314,8 +314,9 @@ const SLEIGH_V = /* glsl */ `
   attribute vec4 aRigA;   // 大腿：髋轴 xy / 落地转角 / 摆幅；小腿：髋轴 xy / 膝 xy；缰绳：u=0 端刚体 / u=1 端刚体 / 0 / 0
   attribute vec4 aRigB;   // 摆相 / 类型（0 普通 1 大腿 2 缰绳 3 小腿）/ 腿:飞行基准角·缰绳:沿绳u / 刚体（1 橇 2 鹿；小腿为落地转角）
   attribute float aRigC;  // 腿：飞行基准角（前腿 +0.9 前伸 / 后腿 −0.9 后蹬），其余点为 0
+  attribute vec2 aPose;   // 腿姿态表现值（CPU 每帧从视频关键姿态表插值写回）：x=大腿相对身体角（rad） / y=小腿相对大腿折角（rad）；非腿点为 0
   uniform float uTime;
-  uniform float uBound;   // 奔月腾跃相位：路径弹跳（CPU）与腿剪式对摆（GPU）共用同一时钟
+  uniform float uBound;   // 奔月腾跃相位：路径弹跳时钟（腿姿态已改为查表驱动，与弹跳解耦）
   uniform float uProj;
   uniform float uGallop;
   uniform float uGlow;
@@ -347,18 +348,9 @@ const SLEIGH_V = /* glsl */ `
     vec2 p = position.xy;
     float kind = aRigB.y;
     if (kind > 2.5) {
-      // 小腿：先随大腿绕髋转（大腿摆幅由基准角符号推：后 0.6 / 前 0.55），再绕已移动的膝折角弯折；
+      // 小腿：先随大腿绕髋转（大腿角 = 视频姿态表值 aPose.x），再绕已移动的膝折角弯折（aPose.y）；
       // g=0 时合成变换退化为整腿绕髋的 park 刚转，站立姿不变
-      float tamp = aRigC < 0.0 ? 0.6 : 0.55;
-      float swing = sin(uBound + aRigB.x) * tamp * uGallop;
-      float ang = aRigB.w * (1.0 - uGallop) + (aRigC + swing) * uGallop;
-      float rear = step(aRigC, 0.0); // 1=后腿 / 0=前腿（小腿点的飞行基准角只有 ±0.9）
-      float s = sin(uBound + aRigB.x);
-      // 膝折脉冲：只在收腿半周折叠（后腿 sin>0 / 前腿 sin<0），伸展相完全打直成刚性杆——
-      // 连续正弦+相位滞后会让小腿全程甩动像面条，脉冲式收放才有 bound 奔跑的脆劲
-      float pulse = rear * max(0.0, s) * max(0.0, s) + (1.0 - rear) * max(0.0, -s) * max(0.0, -s);
-      float kamp = aRigC > 0.0 && aRigB.x > 0.0 ? 0.85 : 0.7; // 远前腿膝幅更大，破对内视觉融合
-      float kang = uGallop * ((rear * 2.0 - 1.0) * (0.1 + kamp * pulse));
+      float ang = aRigB.w * (1.0 - uGallop) + aPose.x * uGallop;
       vec2 hip = aRigA.xy;
       vec2 knee = aRigA.zw;
       float ca = cos(ang);
@@ -366,6 +358,7 @@ const SLEIGH_V = /* glsl */ `
       vec2 k1 = hip + vec2((knee.x - hip.x) * ca - (knee.y - hip.y) * sa,
                            (knee.x - hip.x) * sa + (knee.y - hip.y) * ca);
       vec2 rel = p - knee;
+      float kang = uGallop * aPose.y;
       float cb = cos(ang + kang);
       float sb = sin(ang + kang);
       p = k1 + vec2(rel.x * cb - rel.y * sb, rel.x * sb + rel.y * cb);
@@ -378,9 +371,8 @@ const SLEIGH_V = /* glsl */ `
       p += mix(d0, d1, aRigB.z);
       p.y -= (0.05 + 0.04 * sin(uTime * 1.9)) * sin(3.1416 * aRigB.z) * (0.35 + 0.65 * uGallop);
     } else if (kind > 0.5) {
-      // 大腿：绕髋轴摆（奔月腾跃：前 0 / 后 π 反相剪式对摆，腾空顶点四腿全伸展）
-      float swing = sin(uBound + aRigB.x) * aRigA.w * uGallop;
-      float ang = aRigA.z * (1.0 - uGallop) + (aRigC + swing) * uGallop;
+      // 大腿：绕髋轴按视频姿态表值摆动（奔跑姿态逐帧读自参考视频，运动方式与幅度与源一致）
+      float ang = aRigA.z * (1.0 - uGallop) + aPose.x * uGallop;
       vec2 rel = p - aRigA.xy;
       float ca = cos(ang);
       float sa = sin(ang);
@@ -978,6 +970,25 @@ const BOUND_PITCH = 0.09;  // 腾跃俯仰摆动：升弧抬头、降弧低头
 const SLIDE_V0 = 2.2;      // 触地滑行初速（队形单位/s）：参考视频触地后橇底贴雪滑行 ~0.9s 才停稳
 const SLIDE_DECAY = 3.2;   // 滑行速度指数衰减率：总滑距 ≈ V0/DECAY ≈ 0.7 队形单位
 const SLIDE_T = 0.95;      // 滑行减速到位后才开始收腿站立（秒）
+// 奔跑腿姿态关键帧表：逐帧人工读自参考视频（圣诞老人驯鹿降落动画生成.mp4 #24-#40 隔帧，覆盖 16 视频帧 = 一整个
+// 蹬伸→收拢→跨步循环；视频本身不严格闭合，靠首尾帧姿态相近自然衔接）。每行 = 一帧：
+// [后近腿髋角, 后近膝折, 后远腿髋角, 后远膝折, 前近腿髋角, 前近膝折]，单位 rad。
+// 髋角为队形系相对身体前向轴（−π/2 = 竖直下垂，更负 = 向后扫）；膝折 = 小腿相对大腿折角（正 = 小腿前折）。
+// 远前腿无独立表：视频读数显示它恒比前近腿前倾 ~8°（0.14 rad），播放时直接加偏移。
+// 前鹿整队共享本表、相位偏移半周期（两鹿交替跨步）。相邻表帧 smoothstep 插值播放。
+const LEG_POSE: Array<number[]> = [
+  [-1.645, 0.005, -1.921, 0.087, -2.186, -0.012],  // #24 蹬伸：后腿后蹬直腿、前腿大幅后扫
+  [-1.010, 0.527, -1.007, 0.588, -1.059, -0.757],  // #26 收拢：后蹄前收、前小腿后折
+  [-1.852, 0.270, -0.977, -0.232, -1.612, 0.290],  // #28 半开
+  [-1.937, 0.136, -2.058, 0.209, -0.761, 0.091],   // #30 前跨：前腿大幅前伸下探
+  [-1.981, 0.218, -2.070, 0.325, -0.759, -0.110],  // #32 大前跨 + 后腿双蹬
+  [-0.960, -0.087, -2.068, 0.110, -0.925, -0.232], // #34 后腿收拢、前腿前伸下踏
+  [-1.709, 0.454, -1.166, 0.138, -1.166, 0.031],   // #36 过渡：四腿近竖直
+  [-0.983, 0.380, -1.033, 0.457, -1.456, -0.806],  // #38 收拢：前小腿大幅后折
+  [-2.023, 0.209, -1.480, 0.730, -1.848, -0.056],  // #40 蹬伸（接回 #24）
+];
+const LEG_CYCLE = 16 / 24;  // 腿循环周期（s）：表跨 16 视频帧 @24fps，与弹跳时钟（BOUND_W）解耦
+const LEG_FRONT_FAR_OFF = 0.14; // 远前腿恒比前近腿前倾的偏移（rad，视频读数 ~8°）
 // 点位来自 sleighData.ts（sleigh-team-v2.png 采样）：队形坐标 x 向右（鼻朝 +X）、
 // y 向上、地面接触线 -0.82、全宽 7.6；每点带原图颜色，轮廓带提亮；
 // SLEIGH_RIG 每点 8 槽（×1000），类型槽 6：1000=大腿 / 2000=缰绳 / 3000=小腿
@@ -996,6 +1007,29 @@ function buildSleighFormation(): THREE.BufferGeometry {
   const rigA: number[] = [];
   const rigB: number[] = [];
   const rigC: number[] = [];
+  // 腿姿态表驱动：每点 2 值（大腿角 / 膝折角），非腿点恒 0（uGallop=0 站立时不参与）
+  const poseArr = new Float32Array((n + SLEIGH_BELLS.length) * 2);
+  // 同一条腿的 thigh/shin 点共享同一髋坐标（×1000 整数做键）——按髋聚类成腿，
+  // 前/后腿各自按髋 x 排序：x 小 = 近腿（源图宽条带）、x 大 = 远腿；
+  // 轨迹槽：0 后近 / 1 后远 / 2 前近 / 3 前远，+4 为前鹿同构槽（播放时偏移半周期）
+  const legMap = new Map<number, { pts: number[]; rear: boolean }>();
+  for (let i = 0; i < n; i++) {
+    const k = i * 8;
+    const kind = SLEIGH_RIG[k + 5];
+    if (kind !== 1000 && kind !== 3000) continue;
+    const hkey = SLEIGH_RIG[k];
+    let e = legMap.get(hkey);
+    if (!e) {
+      e = { pts: [], rear: SLEIGH_RIG[k + 6] < 0 };
+      legMap.set(hkey, e);
+    }
+    e.pts.push(i);
+  }
+  const legGroups: Array<{ pts: number[]; track: number }> = [];
+  const rears = [...legMap.entries()].filter(([, e]) => e.rear).sort((a, b) => a[0] - b[0]);
+  const fronts = [...legMap.entries()].filter(([, e]) => !e.rear).sort((a, b) => a[0] - b[0]);
+  rears.forEach(([, e], j) => legGroups.push({ pts: e.pts, track: (j < 2 ? 0 : 4) + (j % 2) }));
+  fronts.forEach(([, e], j) => legGroups.push({ pts: e.pts, track: (j < 2 ? 2 : 6) + (j % 2) }));
   for (let i = 0; i < n; i++) {
     const edge = SLEIGH_EDGE[i] === 1;
     const m = (edge ? 1.4 : 1.0) * range(0.85, 1.2) * 1.3;
@@ -1030,6 +1064,8 @@ function buildSleighFormation(): THREE.BufferGeometry {
   g.setAttribute('aRigA', new THREE.Float32BufferAttribute(rigA, 4));
   g.setAttribute('aRigB', new THREE.Float32BufferAttribute(rigB, 4));
   g.setAttribute('aRigC', new THREE.Float32BufferAttribute(rigC, 1));
+  g.setAttribute('aPose', new THREE.BufferAttribute(poseArr, 2));
+  g.userData.legGroups = legGroups;
   g.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0.4, 0), 12);
   return g;
 }
@@ -1128,6 +1164,9 @@ class TreeInstance implements SceneInstance {
   private sleighTan = new THREE.Vector3();
   private sleighTan2 = new THREE.Vector3();
   private boundPhase = 0;
+  private legPhase = 0;
+  private sleighPose?: THREE.BufferAttribute;
+  private legGroups?: Array<{ pts: number[]; track: number }>;
   private poofGeo?: THREE.BufferGeometry;
   private poofMat?: THREE.ShaderMaterial;
   private poofA?: THREE.BufferAttribute;
@@ -2046,6 +2085,8 @@ class TreeInstance implements SceneInstance {
   private launchSanta(): void {
     if (!this.sleigh) {
       const geo = buildSleighFormation();
+      this.sleighPose = geo.getAttribute('aPose') as THREE.BufferAttribute;
+      this.legGroups = geo.userData.legGroups as Array<{ pts: number[]; track: number }>;
       this.sleighMat = new THREE.ShaderMaterial({
         vertexShader: SLEIGH_V,
         fragmentShader: SLEIGH_F,
@@ -2136,6 +2177,7 @@ class TreeInstance implements SceneInstance {
     mat!.uniforms.uGallop.value = 0;
     mat!.uniforms.uBound.value = 0;
     this.boundPhase = 0;
+    this.legPhase = 0;
     if (this.sleighPoolMat) this.sleighPoolMat.uniforms.uI.value = 0;
     for (let i = 0; i < POOF_POOL; i++) this.poofLife[i] = 0;
     if (this.poofA) this.poofA.needsUpdate = true;
@@ -2151,6 +2193,36 @@ class TreeInstance implements SceneInstance {
       u * u * a.y + 2 * u * t * b.y + t * t * c.y,
       u * u * a.z + 2 * u * t * b.z + t * t * c.z,
     );
+  }
+
+  // 腿姿态查表：LEG_POSE 相邻帧 smoothstep 插值写回 aPose（x=大腿角 / y=膝折角）。
+  // 前鹿（track 4-7）偏移半周期与后鹿交替跨步；远前腿（track 3/7）恒加前倾偏移。
+  private updateLegPose(): void {
+    const attr = this.sleighPose;
+    const groups = this.legGroups;
+    if (!attr || !groups) return;
+    const arr = attr.array as Float32Array;
+    const len = LEG_POSE.length;
+    for (const gr of groups) {
+      const base = gr.track % 4;
+      const col = base === 3 ? 2 : base; // 远前腿无独立表列，借前近腿列 + 恒定前倾偏移
+      const off = gr.track >= 4 ? 0.5 : 0;
+      const t = ((this.legPhase + off) % 1) * len;
+      const i0 = Math.floor(t) % len;
+      const i1 = (i0 + 1) % len;
+      const f = t - Math.floor(t);
+      const w = f * f * (3 - 2 * f);
+      const row0 = LEG_POSE[i0];
+      const row1 = LEG_POSE[i1];
+      let a = row0[col * 2] + (row1[col * 2] - row0[col * 2]) * w;
+      const kk = row0[col * 2 + 1] + (row1[col * 2 + 1] - row0[col * 2 + 1]) * w;
+      if (base === 3) a += LEG_FRONT_FAR_OFF;
+      for (const pi of gr.pts) {
+        arr[pi * 2] = a;
+        arr[pi * 2 + 1] = kk;
+      }
+    }
+    attr.needsUpdate = true;
   }
 
   private pumpSanta(dt: number): void {
@@ -2191,6 +2263,8 @@ class TreeInstance implements SceneInstance {
       // 拉平段（q0.55→0.68）弹跳收敛归零，最后以拉飘滑进触地
       this.boundPhase += dt * BOUND_W;
       u.uBound.value = this.boundPhase;
+      this.legPhase += dt / LEG_CYCLE;
+      this.updateLegPose();
       const bd = Math.min(1, Math.max(0, (q - 0.55) / 0.13));
       const env = 1 - bd * bd * (3 - 2 * bd);
       const tl = Math.hypot(this.sleighTan.x, this.sleighTan.y) || 1;
@@ -2225,6 +2299,8 @@ class TreeInstance implements SceneInstance {
       const slide = (SLIDE_V0 / SLIDE_DECAY) * (1 - Math.exp(-SLIDE_DECAY * s));
       this.boundPhase += dt * BOUND_W;
       u.uBound.value = this.boundPhase;
+      this.legPhase += dt / LEG_CYCLE;
+      this.updateLegPose();
       g.rotation.z = SANTA_FLARE * decay * Math.cos(11 * s);
       g.position.set(
         path.e.x + slide * sc,
