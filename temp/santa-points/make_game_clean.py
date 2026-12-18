@@ -21,6 +21,7 @@ PREVIEW_DIR = r'E:\zhouwt\Desktop\个人项目\圣诞节快乐\temp\preview_game
 T_STRICT = 14    # 与颜色板比较，视为袋子像素的通道最大差
 T_GROW = 34      # 贴边生长（蝴蝶结描边/抗锯齿混色）阈值
 MIN_AREA = 40    # 初始掩码中丢弃小于此面积的孤立小块（避免误伤圣诞老人五官等近色小点）
+GROUND_SHADOW_Y = 555  # 地面投影只出现在画面下部此 y 以下；金卷边/红袍/深棕靴/鹿身均非中性灰，不受影响
 
 
 def read_png(p):
@@ -50,9 +51,9 @@ def sack_colors(im):
 
 
 def build_plate(frames):
-    """返回 (S, plate_rgb)：S=静态袋子+蝴蝶结模版（含 2px 描边缓冲），plate_rgb=第 46 帧颜色板。"""
+    """返回 (S, plate_rgb)：S=静态袋子+蝴蝶结模版（含 2px 描边缓冲），plate_rgb=末帧(45)颜色板。"""
     imgs = [read_png(f) for f in frames]
-    plate = imgs[45]
+    plate = imgs[-1]
     roi = np.zeros(plate.shape[:2], bool)
     roi[338:485, 295:445] = True
     yy, xx = np.mgrid[0:plate.shape[0], 0:plate.shape[1]]
@@ -154,13 +155,31 @@ def sweep_ghost(clean, Zwide, protect_static):
     return clean, int(ghost.sum())
 
 
+def remove_ground_shadow(im):
+    """去除源抠图自带的地面投影（靴底/雪橇下的灰影椭圆，部分关键帧还是实心灰块）：
+    地面带内中性灰且中等亮度（约 110~214）、任意透明度的像素全部置透。
+    前景实体（金卷边/红袍/白绒/深棕靴/驯鹿/绳）要么高饱和要么过暗/过亮，均不命中。"""
+    b = im[:, :, 0].astype(np.int32)
+    g = im[:, :, 1].astype(np.int32)
+    r = im[:, :, 2].astype(np.int32)
+    a = im[:, :, 3].astype(np.int32)
+    yy = np.arange(im.shape[0])[:, None]
+    mx = np.maximum(np.maximum(r, g), b)
+    mn = np.minimum(np.minimum(r, g), b)
+    br = (r + g + b) / 3.0
+    m = (a > 0) & (yy >= GROUND_SHADOW_Y) & ((mx - mn) <= 24) & (br >= 90) & (br <= 240) \
+        & ((br <= 214) | (a < 60))
+    im[m] = 0
+    return im, int(m.sum())
+
+
 def main():
     os.makedirs(CLEAN_DIR, exist_ok=True)
     os.makedirs(PREVIEW_DIR, exist_ok=True)
     frames = sorted(glob.glob(os.path.join(SRC, '*.png')))
-    assert len(frames) == 46, len(frames)
+    assert len(frames) == 45, len(frames)
     S, plate_rgb, plate_a, Zwide = build_plate(frames)
-    protect_static = backrest_mask(read_png(frames[45]))
+    protect_static = backrest_mask(read_png(frames[-1]))
     print(f'plate S: {int(S.sum())} px, backrest protect: {int(protect_static.sum())} px')
 
     def on_bg(x):
@@ -176,6 +195,7 @@ def main():
         clean = im.copy()
         clean[mask] = 0
         clean, ng = sweep_ghost(clean, Zwide, protect_static)
+        clean, ns = remove_ground_shadow(clean)
         write_png(os.path.join(CLEAN_DIR, os.path.basename(f)), clean)
         o = on_bg(im)
         c = on_bg(clean)
@@ -187,7 +207,7 @@ def main():
         pair = cv2.resize(pair, None, fx=1.8, fy=1.8, interpolation=cv2.INTER_NEAREST)
         cv2.putText(pair, str(i + 1), (6, 24), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 0, 255), 2)
         pairs.append(pair)
-        print(f'{i + 1:2d} mask={int(mask.sum())} ghost={ng}')
+        print(f'{i + 1:2d} mask={int(mask.sum())} ghost={ng} shadow={ns}')
     per = 8
     for s in range(0, len(pairs), per):
         chunk = pairs[s:s + per]
