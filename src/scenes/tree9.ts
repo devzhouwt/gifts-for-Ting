@@ -1362,7 +1362,8 @@ const SANTA_GAME_T = [
   2.05, 2.15, 2.25, 2.4, 2.5, 2.6, 2.75, 2.85, 2.95, 3.05, 3.15, 3.25, 3.35, 3.45, 3.55, 3.65,
   3.75, 3.85, 3.95, 4.05, 4.2, 4.3, 5.15, 5.75, 5.85, 5.95, 6.25, 6.55, 7.1,
 ];
-const SANTA_GAME_CLIP = 7.1;           // 末帧时间戳 = 总长，播完停在左侧挥手站定帧呼吸停驻
+const SANTA_GAME_CLIP = 7.1;           // 末帧时间戳 = 总长，播完后末两帧循环做挥手游戏动画
+const SANTA_GAME_LOOP_DT = 0.55;       // 末两帧交替间隔（s，取源片 44→45 帧时间差）
 // 42 帧每帧圣诞老人帽顶（画布 px，起飞帧自身坐标；由点集红袍像素顶部算出）
 const SANTA_TAKEOFF_ANCHOR: Array<[number, number]> = [
   [442, 345], [441, 344], [441, 344], [441, 344], [477, 346], [750, 349], [808, 346], [907, 346],
@@ -4946,7 +4947,7 @@ class TreeInstance implements SceneInstance {
   }
 
   /** 返场「我回来啦」气泡淡出完毕：换上追加动画层并隐藏旧返场站定层；
-   * 减少动态时直接停在末帧（圣诞老人走到左侧站定挥手） */
+   * 减少动态时直接跳到末尾循环段（圣诞老人走到左侧站定挥手） */
   private startSantaGame(): void {
     if (!this.gameData || !this.santaGroup) return;
     if (!this.gamePts) this.buildGameStage(this.gameData);
@@ -4964,18 +4965,23 @@ class TreeInstance implements SceneInstance {
     mat.uniforms.uGlow.value = jump ? 0.97 + 0.05 * Math.sin(this.t * 1.9) : 1;
   }
 
-  /** 返场追加动画推进：按 SANTA_GAME_T 源片 1× 时间戳硬切，末帧呼吸停驻 */
+  /** 返场追加动画推进：按 SANTA_GAME_T 源片 1× 时间戳硬切，播完后末两帧循环（圣诞老人挥手） */
   private pumpSantaGame(dt: number, breathe: number): void {
     const pts = this.gamePts;
     const mat = this.gameMat;
     if (!pts || !mat || this.gameT < 0) return;
-    if (this.gameT < SANTA_GAME_CLIP) this.gameT = Math.min(SANTA_GAME_CLIP, this.gameT + dt);
+    this.gameT += dt;
     const gt = this.gameT;
-    let cur = pts.length - 1;
-    for (let i = 0; i < pts.length - 1; i++) {
-      if (gt < SANTA_GAME_T[i + 1]) {
-        cur = i;
-        break;
+    let cur: number;
+    if (gt >= SANTA_GAME_CLIP) {
+      cur = pts.length - 2 + (Math.floor((gt - SANTA_GAME_CLIP) / SANTA_GAME_LOOP_DT) % 2);
+    } else {
+      cur = pts.length - 1;
+      for (let i = 0; i < pts.length - 1; i++) {
+        if (gt < SANTA_GAME_T[i + 1]) {
+          cur = i;
+          break;
+        }
       }
     }
     for (let i = 0; i < pts.length; i++) pts[i].visible = i === cur;
