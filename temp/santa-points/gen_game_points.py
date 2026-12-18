@@ -20,6 +20,22 @@ FLAT_SPREAD = 20  # 区块内预乘色最大通道偏差 ≤ 此值才算平坦
 CONTOUR = True    # 结构勾线开关
 CANNY_RGB = (50, 140)     # 颜色边界 Canny 阈值
 CANNY_A = (40, 120)       # alpha 轮廓 Canny 阈值
+# 调色：游戏段源片整体比返场降落段亮、偏粉、红袍饱和度低；按同色物体（红袍/白绒/金边/棕靴/驯鹿）
+# 的中位色做回到返场段色板的逐通道锚点（0/255 固定），分段线性映射后观感与降落段一致
+GRADE_ANCHORS = {
+    'r': ([0, 88, 149, 186, 205, 236, 255], [0, 81, 146, 177, 206, 241, 255]),
+    'g': ([0, 61, 72, 104, 154, 232, 255], [0, 53, 57, 98, 153, 239, 255]),
+    'b': ([0, 48, 70, 93, 231, 255], [0, 43, 65, 89, 239, 255]),
+}
+
+
+def build_lut(xs, ys):
+    return np.round(np.interp(np.arange(256), xs, ys)).astype(np.int32)
+
+
+LUT_R = build_lut(*GRADE_ANCHORS['r'])
+LUT_G = build_lut(*GRADE_ANCHORS['g'])
+LUT_B = build_lut(*GRADE_ANCHORS['b'])
 
 frames = sorted(glob.glob(os.path.join(SRC, '*.png')))
 assert len(frames) == 45, f'expect 45 frames, got {len(frames)}'
@@ -31,9 +47,9 @@ for f in frames:
     im = cv2.imdecode(np.fromfile(f, dtype=np.uint8), cv2.IMREAD_UNCHANGED)
     h, w = im.shape[:2]
     assert (w, h) == (1280, 720), f
-    b_ = im[:, :, 0].astype(np.int32)
-    g_ = im[:, :, 1].astype(np.int32)
-    r_ = im[:, :, 2].astype(np.int32)
+    b_ = LUT_B[im[:, :, 0]]
+    g_ = LUT_G[im[:, :, 1]]
+    r_ = LUT_R[im[:, :, 2]]
     a_ = im[:, :, 3].astype(np.int32)
     pr = r_ * a_ // 255
     pg = g_ * a_ // 255
