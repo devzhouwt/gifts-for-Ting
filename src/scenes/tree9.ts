@@ -1364,6 +1364,7 @@ const SANTA_GAME_T = [
 ];
 const SANTA_GAME_CLIP = 7.1;           // 末帧时间戳 = 总长，播完后末两帧循环做挥手游戏动画
 const SANTA_GAME_LOOP_DT = 0.55;       // 末两帧交替间隔（s，取源片 44→45 帧时间差）
+const SANTA_GAME_XFADE = 0.5;          // 返场站定末帧 → 游戏动画首帧交叉淡化时长（s），盖过两套源片色差
 // 42 帧每帧圣诞老人帽顶（画布 px，起飞帧自身坐标；由点集红袍像素顶部算出）
 const SANTA_TAKEOFF_ANCHOR: Array<[number, number]> = [
   [442, 345], [441, 344], [441, 344], [441, 344], [477, 346], [750, 349], [808, 346], [907, 346],
@@ -2232,6 +2233,7 @@ class TreeInstance implements SceneInstance {
   private gamePts?: THREE.Points[];
   private gameMat?: THREE.ShaderMaterial;
   private gameT = -1;
+  private gameFadeT = 1;
   private throwGiftArts?: Map<number, Array<{
     frame: number;
     id: number;
@@ -4954,22 +4956,51 @@ class TreeInstance implements SceneInstance {
     const pts = this.gamePts;
     const mat = this.gameMat;
     if (!pts || !mat) return;
-    if (this.returnGroup) this.returnGroup.visible = false;
-    if (this.returnPts) for (const p of this.returnPts) p.visible = false;
-    if (this.returnMat) this.returnMat.uniforms.uGlow.value = 0;
     const jump = reducedMotion;
     this.gameT = jump ? SANTA_GAME_CLIP : 0;
+    this.gameFadeT = jump ? 1 : 0;
     const cur = jump ? pts.length - 1 : 0;
     for (let i = 0; i < pts.length; i++) pts[i].visible = i === cur;
     mat.uniforms.uScale.value = this.santaGroup.scale.x;
-    mat.uniforms.uGlow.value = jump ? 0.97 + 0.05 * Math.sin(this.t * 1.9) : 1;
+    mat.uniforms.uGlow.value = 0;
+    if (jump) {
+      if (this.returnGroup) this.returnGroup.visible = false;
+      if (this.returnPts) for (const p of this.returnPts) p.visible = false;
+      if (this.returnMat) this.returnMat.uniforms.uGlow.value = 0;
+      mat.uniforms.uGlow.value = 0.97 + 0.05 * Math.sin(this.t * 1.9);
+    } else if (this.returnPts) {
+      // 交叉淡化期间保留返场站定末帧，与游戏首帧重叠过渡
+      for (let i = 0; i < this.returnPts.length; i++) {
+        this.returnPts[i].visible = i === this.returnPts.length - 1;
+      }
+      if (this.returnMat) this.returnMat.uniforms.uGlow.value = 0.97 + 0.05 * Math.sin(this.t * 1.9);
+    }
   }
 
-  /** 返场追加动画推进：按 SANTA_GAME_T 源片 1× 时间戳硬切，播完后末两帧循环（圣诞老人挥手） */
+  /** 返场追加动画推进：按 SANTA_GAME_T 源片 1× 时间戳硬切，播完后末两帧循环（圣诞老人挥手）；
+   * 开场先与返场层交叉淡化再起表 */
   private pumpSantaGame(dt: number, breathe: number): void {
     const pts = this.gamePts;
     const mat = this.gameMat;
     if (!pts || !mat || this.gameT < 0) return;
+    if (this.gameFadeT < 1) {
+      this.gameFadeT = Math.min(1, this.gameFadeT + dt / SANTA_GAME_XFADE);
+      const x = smooth(0, 1, this.gameFadeT);
+      const rp = this.returnPts;
+      const rm = this.returnMat;
+      if (rm) rm.uniforms.uGlow.value = (1 - x) * breathe;
+      mat.uniforms.uGlow.value = x;
+      for (let i = 0; i < pts.length; i++) pts[i].visible = i === 0;
+      if (this.gameFadeT >= 1) {
+        if (this.returnGroup) this.returnGroup.visible = false;
+        if (rp) for (const p of rp) p.visible = false;
+        if (rm) rm.uniforms.uGlow.value = 0;
+      } else if (this.returnGroup) {
+        this.returnGroup.visible = true;
+        if (rp) for (let i = 0; i < rp.length; i++) rp[i].visible = i === rp.length - 1;
+      }
+      return;
+    }
     this.gameT += dt;
     const gt = this.gameT;
     let cur: number;
@@ -4995,9 +5026,6 @@ class TreeInstance implements SceneInstance {
     const pts = this.returnPts;
     if (!grp || !mat || !pts || this.returnT < 0) return;
     if (this.gameT >= 0) {
-      for (let i = 0; i < pts.length; i++) pts[i].visible = false;
-      mat.uniforms.uGlow.value = 0;
-      grp.visible = false;
       this.pumpSantaGame(dt, breathe);
       return;
     }
@@ -5163,6 +5191,7 @@ class TreeInstance implements SceneInstance {
     this.returnBubbleT = 0;
     this.returnHoldT = 0;
     this.gameT = -1;
+    this.gameFadeT = 1;
     if (this.gamePts) for (const p of this.gamePts) p.visible = false;
     if (this.gameMat) this.gameMat.uniforms.uGlow.value = 0;
     if (this.returnGroup) this.returnGroup.visible = false;
