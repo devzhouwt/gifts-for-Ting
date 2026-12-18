@@ -1,4 +1,5 @@
-# 圣诞老人玩游戏 46 帧去袋抠图 → 粒子点集二进制（src/assets/santa-game-points.bin）。
+# 圣诞老人玩游戏 45 帧去袋抠图 → 粒子点集二进制（src/assets/santa-game-points.bin）。
+# 源关键帧共 46 帧，末帧 frame_046（7.60s）源片面部残缺，不纳入动画（只用到第 45 帧 7.10s）。
 # 算法与 gen_points.py 一致：2×2 平坦块大点 + 细节区逐像素小点，
 # 预乘 alpha 源色（加性叠加还原源图观感），RGB+alpha 双通道 Canny 结构勾线改黑。
 # 布局（little-endian）：
@@ -22,6 +23,7 @@ CANNY_A = (40, 120)       # alpha 轮廓 Canny 阈值
 
 frames = sorted(glob.glob(os.path.join(SRC, '*.png')))
 assert len(frames) == 46, f'expect 46 frames, got {len(frames)}'
+frames = frames[:45]  # 去掉末帧（源片面部残缺）
 
 out = bytearray()
 out += b'SNTA' + struct.pack('<II', 1, len(frames))
