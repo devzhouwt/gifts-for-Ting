@@ -19,7 +19,6 @@ FLAT_SPREAD = 20  # 区块内预乘色最大通道偏差 ≤ 此值才算平坦
 CONTOUR = True    # 结构勾线开关
 CANNY_RGB = (50, 140)     # 颜色边界 Canny 阈值
 CANNY_A = (40, 120)       # alpha 轮廓 Canny 阈值
-SOFT_MIX = 0.5            # 外扩像素保留的源色比例（黑色过渡裙边）
 
 frames = sorted(glob.glob(os.path.join(SRC, '*.png')))
 assert len(frames) == 46, f'expect 46 frames, got {len(frames)}'
@@ -68,12 +67,9 @@ for f in frames:
         e_rgb = cv2.Canny(rgb_blur, *CANNY_RGB)
         e_a = cv2.Canny(a_.astype(np.uint8), *CANNY_A)
         ridge = ((e_rgb > 0) | (e_a > 0)) & (a_ > ALPHA_MIN)
-        contour = cv2.dilate(ridge.astype(np.uint8), np.ones((3, 3), np.uint8)).astype(bool) \
-            & (a_ > ALPHA_MIN)
-        soft = contour & ~ridge
-        line_r = np.where(soft, (pr * SOFT_MIX).astype(np.int32), 0)
-        line_g = np.where(soft, (pg * SOFT_MIX).astype(np.int32), 0)
-        line_b = np.where(soft, (pb * SOFT_MIX).astype(np.int32), 0)
+        # 这组帧人物小（面部仅 ~40px），3×3 膨胀成 2px 粗黑线会把眼睛/脸颊吃成洞；
+        # 只保留 1px 脊线（加色叠加下黑线=缺像素，1px 足够勾边又不毁五官）
+        contour = ridge
         cblk = blk(contour.astype(np.int32)).max(axis=(1, 3)) > 0
         flat = flat & ~cblk
 
@@ -97,7 +93,7 @@ for f in frames:
                     continue
                 rr, gg, bb = int(pr[ay, ax]), int(pg[ay, ax]), int(pb[ay, ax])
                 if contour is not None and contour[ay, ax]:
-                    rr, gg, bb = int(line_r[ay, ax]), int(line_g[ay, ax]), int(line_b[ay, ax])
+                    rr, gg, bb = 0, 0, 0
                     nc += 1
                 pts.append(struct.pack('<HHBBBB', int((ax + 0.5) * 8), int((ay + 0.5) * 8),
                                        rr, gg, bb, 1))
