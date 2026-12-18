@@ -16,6 +16,7 @@ import cv2
 import numpy as np
 
 SRC = r'E:\zhouwt\Desktop\个人项目\圣诞节快乐\圣诞老人玩游戏\圣诞老人玩游戏_keyframes\抠图输出_20261218_161545'
+FIX_DIR = r'E:\zhouwt\Desktop\个人项目\圣诞节快乐\temp\santa-points\game_fix'  # repair_game_last.py 修好的帧（存在则覆盖同名原帧）
 CLEAN_DIR = r'E:\zhouwt\Desktop\个人项目\圣诞节快乐\temp\santa-points\game_clean'
 PREVIEW_DIR = r'E:\zhouwt\Desktop\个人项目\圣诞节快乐\temp\preview_game'
 T_STRICT = 14    # 与颜色板比较，视为袋子像素的通道最大差
@@ -170,7 +171,8 @@ def main():
     x0, x1, y0, y1 = 280, 460, 335, 482
     pairs = []
     for i, f in enumerate(frames):
-        im = read_png(f)
+        fp = os.path.join(FIX_DIR, os.path.basename(f))
+        im = read_png(fp if os.path.exists(fp) else f)
         assert im.shape[:2] == (720, 1280), f
         mask = sack_mask(im, plate_rgb, plate_a, S, protect_static)
         clean = im.copy()
