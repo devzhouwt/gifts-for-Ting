@@ -1,5 +1,7 @@
 import type { Rect, Stage } from '../core/stage';
 import type { ParticleScene } from '../scenes/types';
+import { subscribeBackpack, totalProgress } from './backpack';
+import { goBackpack } from './router';
 
 export const THUMB_RADIUS = 14;
 
@@ -13,6 +15,7 @@ export class Gallery {
   private inView = new Map<string, boolean>();
   private io: IntersectionObserver | null = null;
   private paused = false;
+  private unsubBackpack: (() => void) | null = null;
 
   constructor(
     private stage: Stage,
@@ -28,9 +31,11 @@ export class Gallery {
     head.className = 'masthead';
     head.innerHTML = /* html */ `
       <p class="eyebrow">PARTICLE GALLERY</p>
-      <h1>婷婷的礼物合集</h1>
+      <h1>给婷婷的礼物集</h1>
     `;
     root.appendChild(head);
+
+    root.appendChild(this.backpackButton());
 
     const grid = document.createElement('ul');
     grid.className = 'grid';
@@ -52,6 +57,36 @@ export class Gallery {
       { rootMargin: '120px 0px' },
     );
     for (const el of this.views.values()) this.io.observe(el);
+  }
+
+  /** 首页右上角「我的背包」入口，带收集进度角标；进入详情页随画廊一起淡出 */
+  private backpackButton(): HTMLButtonElement {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'backpack-fab';
+    btn.setAttribute('aria-label', '打开我的背包');
+    btn.innerHTML = /* html */ `
+      <span class="backpack-fab__icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M9 6V5a3 3 0 0 1 6 0v1" />
+          <rect x="5" y="6" width="14" height="15" rx="4" />
+          <path d="M5 12h14" />
+          <path d="M12 12v4" />
+        </svg>
+      </span>
+      <span>我的背包</span>
+      <span class="backpack-fab__count"></span>
+    `;
+    const count = btn.querySelector('.backpack-fab__count') as HTMLElement;
+    const sync = () => {
+      const p = totalProgress();
+      count.textContent = `${p.owned}/${p.total}`;
+      btn.classList.toggle('has-items', p.owned > 0);
+    };
+    sync();
+    this.unsubBackpack = subscribeBackpack(sync);
+    btn.addEventListener('click', () => goBackpack());
+    return btn;
   }
 
   private card(scene: ParticleScene): HTMLLIElement {
@@ -157,6 +192,8 @@ export class Gallery {
 
   destroy(): void {
     this.io?.disconnect();
+    this.unsubBackpack?.();
+    this.unsubBackpack = null;
     this.root?.remove();
     this.views.clear();
     this.inView.clear();

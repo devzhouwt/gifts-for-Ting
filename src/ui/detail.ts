@@ -3,6 +3,7 @@ import { detailQualityName, reducedMotion } from '../core/quality';
 import { THUMB_RADIUS, thumbSlotId, type Gallery } from './gallery';
 import type { ParticleScene } from '../scenes/types';
 import { goGallery } from './router';
+import { setActiveWork } from './backpack';
 
 const SLOT = 'detail';
 const OPEN_S = 0.56;
@@ -31,6 +32,7 @@ export class Detail {
   static readonly SLOT = SLOT;
 
   private el: HTMLElement;
+  private chrome: HTMLElement;
   private titleEl: HTMLElement;
   private subEl: HTMLElement;
   private hintEl: HTMLElement;
@@ -49,22 +51,27 @@ export class Detail {
     el.className = 'detail';
     el.hidden = true;
     el.innerHTML = /* html */ `
-      <div class="detail__chrome">
-        <button type="button" class="detail__back">← 返回画廊</button>
-        <div class="detail__title">
-          <h2></h2>
-          <p></p>
-        </div>
-      </div>
       <p class="detail__hint"></p>
     `;
-    document.body.appendChild(el);
+    // 顶栏独立挂在 body 上并高于对话/奖励等浮层：无论场景播到哪一步都能点返回
+    const chrome = document.createElement('div');
+    chrome.className = 'detail__chrome';
+    chrome.hidden = true;
+    chrome.innerHTML = /* html */ `
+      <button type="button" class="detail__back">← 返回画廊</button>
+      <div class="detail__title">
+        <h2></h2>
+        <p></p>
+      </div>
+    `;
+    document.body.append(el, chrome);
     this.el = el;
-    this.titleEl = el.querySelector('.detail__title h2') as HTMLElement;
-    this.subEl = el.querySelector('.detail__title p') as HTMLElement;
+    this.chrome = chrome;
+    this.titleEl = chrome.querySelector('.detail__title h2') as HTMLElement;
+    this.subEl = chrome.querySelector('.detail__title p') as HTMLElement;
     this.hintEl = el.querySelector('.detail__hint') as HTMLElement;
 
-    el.querySelector('.detail__back')!.addEventListener('click', () => goGallery());
+    chrome.querySelector('.detail__back')!.addEventListener('click', () => goGallery());
     addEventListener('keydown', (e) => {
       if (e.key === 'Escape' && this.mode !== 'closed') goGallery();
     });
@@ -81,6 +88,8 @@ export class Detail {
   open(scene: ParticleScene, from: Rect | null): void {
     if (this.mode !== 'closed') this.stage.removeSlot(SLOT);
     this.sceneId = scene.meta.id;
+    // 此刻起场景里弹出的奖励都记到这件作品名下
+    setActiveWork(scene.meta.id);
     this.from = from ?? this.stage.viewport;
     this.thumbId = from ? thumbSlotId(scene.meta.id) : null;
 
@@ -100,7 +109,9 @@ export class Detail {
     this.stage.attachInput(this.el);
 
     this.el.hidden = false;
+    this.chrome.hidden = false;
     this.el.classList.remove('is-settled');
+    this.chrome.classList.remove('is-settled');
     document.documentElement.classList.add('is-immersive');
     this.gallery.setHidden(true);
     this.t = 0;
@@ -108,7 +119,15 @@ export class Detail {
     // 有出场仪式的场景先让画面演完，再淡入返回按钮/标题/操作提示
     window.clearTimeout(this.settledTimer);
     const intro = reducedMotion ? 0 : (scene.meta.intro ?? 0);
-    this.settledTimer = window.setTimeout(() => this.el.classList.add('is-settled'), intro * 1000);
+    const settle = () => {
+      this.el.classList.add('is-settled');
+      this.chrome.classList.add('is-settled');
+    };
+    if (intro > 0) {
+      this.settledTimer = window.setTimeout(settle, intro * 1000);
+    } else {
+      settle();
+    }
   }
 
   close(): void {
@@ -120,6 +139,7 @@ export class Detail {
     if (this.sceneId) this.gallery.keepThumb(this.sceneId);
     this.gallery.setHidden(false);
     this.el.classList.remove('is-settled');
+    this.chrome.classList.remove('is-settled');
   }
 
   private finish(): void {
@@ -127,11 +147,13 @@ export class Detail {
     this.stage.attachInput(null);
     this.stage.focus = null;
     this.el.hidden = true;
+    this.chrome.hidden = true;
     document.documentElement.classList.remove('is-immersive');
     this.gallery.resetThumbs();
     this.mode = 'closed';
     this.sceneId = null;
     this.thumbId = null;
+    setActiveWork(null);
   }
 
   update(dt: number): void {

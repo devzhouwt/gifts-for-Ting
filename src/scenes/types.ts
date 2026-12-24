@@ -42,6 +42,8 @@ export interface SceneMeta {
   hintTouch?: string;
   /** 全屏出场仪式时长（秒），期间先只放画面，不显示界面文字 */
   intro?: number;
+  /** 进入详情页前先弹窗询问是否开启操作引导（选择之后才进入场景） */
+  guidePrompt?: boolean;
 }
 
 /**

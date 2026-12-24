@@ -1,11 +1,8 @@
 import type { ParticleScene } from './types';
-import { christmasTree } from './tree';
-import { christmasTree2 } from './tree2';
-import { christmasTree3 } from './tree3';
-import { christmasTree4 } from './tree4';
+import { christmasTree13 } from './tree13';
 
-// 同一图案的多个版本按编号升序排列，最新一版排在最后
-const REGISTRY: ParticleScene[] = [christmasTree, christmasTree2, christmasTree3, christmasTree4];
+// 圣诞树 06–12 已删除，当前只保留圣诞树 13
+const REGISTRY: ParticleScene[] = [christmasTree13];
 
 /**
  * ?demo=3 会把已注册的图案复制成 3 组卡片，用来压测多 slot 调度。

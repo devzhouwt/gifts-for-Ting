@@ -1,8 +1,22 @@
-export type Route = { name: 'gallery' } | { name: 'scene'; id: string };
+export type Route =
+  | { name: 'gallery' }
+  | { name: 'backpack' }
+  | { name: 'scene'; id: string; pure: boolean };
 
 function parse(): Route {
-  const m = /^#\/s\/([\w-]+)/.exec(location.hash);
-  return m ? { name: 'scene', id: m[1] } : { name: 'gallery' };
+  if (/^#\/backpack\/?$/.test(location.hash)) return { name: 'backpack' };
+  const m = /^#\/s\/([\w-]+)(?:\?([^#]*))?/.exec(location.hash);
+  if (!m) return { name: 'gallery' };
+  // ?pure=1：直达纯享模式的开发入口（例如 #/s/tree13?pure=1）
+  let pure = false;
+  if (m[2]) {
+    try {
+      pure = new URLSearchParams(m[2]).get('pure') === '1';
+    } catch {
+      pure = false;
+    }
+  }
+  return { name: 'scene', id: m[1], pure };
 }
 
 let current: Route = parse();
@@ -28,6 +42,14 @@ export function goScene(id: string): void {
   location.hash = scenePath(id);
 }
 
+export function goBackpack(): void {
+  if (location.hash === '#/backpack') {
+    apply();
+  } else {
+    location.hash = '#/backpack';
+  }
+}
+
 function apply(): void {
   const next = parse();
   const prev = current;
@@ -39,7 +61,8 @@ function apply(): void {
 
 function same(a: Route, b: Route): boolean {
   if (a.name !== b.name) return false;
-  return a.name === 'scene' && b.name === 'scene' ? a.id === b.id : true;
+  if (a.name === 'scene' && b.name === 'scene') return a.id === b.id && a.pure === b.pure;
+  return true;
 }
 
 export function onRoute(cb: (r: Route) => void): () => void {

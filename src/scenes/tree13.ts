@@ -1,19 +1,120 @@
-// tree8.ts（圣诞树 08）的副本。08 已冻结；09 为当前调参落点。
-// 09 继承 08 的全部动画、互动礼盒、星冠与调参面板本地持久化逻辑；
-// 互动礼盒沿用 08 的随机策略（无固定礼盒）；与 08 的差异仅在 THROW_GIFT_BAD_FRAMES[1]
-// 额外剔除 46/47 缺陷帧，以及调参面板使用独立存储 key。
-// 编号约定：每验收一版就复制成新文件递增编号，旧文件冻结不再改动。
+// 圣诞树 13（当前唯一保留的场景版本；圣诞树 06–12 已删除）。
+// 包含完整动画、互动礼盒（含圣诞徽章奖励）、星冠、保护礼盒/圣诞高尔夫小游戏与调参面板本地持久化逻辑；
+// 调参面板使用独立存储 key；小游戏闯关进度沿用历史版本共用的本地 key。
+
+/* ---------------- 阶段生命周期总览 ----------------
+ * 面板阶段开关 ph（模块级 phaseState 持久化，实例构造时拍快照 → 改开关要重进场景才生效）：
+ *   intro / arrive / talk / gifts / return / game / ending / exit，默认全部开启
+ *   {true, true, true, true, true, true, true, true}（完整流程：点亮与积雪 → 甩雪出场降落 → 对话与施法 →
+ *   抛礼互动与退场 → 返场与游戏前对话 → 保护礼盒小游戏 → 通关收尾与离场 → 完成提示与退出）；
+ *   阶段开关的语义是「跳过该阶段演出，但该阶段已执行完毕」：关闭某阶段 = 不播它的动画/交互，
+ *   直接以它的结束态（结果）瞬间补齐，再继续后面的阶段，关闭阶段不会让该阶段应产生的变化消失。
+ *   关闭阶段只影响本阶段演出，不会让此前已开启阶段的结果回退，也不会阻断后续开启阶段。
+ *   只有后期阶段开启时，前置关闭阶段的结果态同样生效（例如关一~四、只开阶段六：
+ *   满雪亮树 → 圣诞老人已落地但跳过甩雪/对话/抛礼（视为礼盒已全获得并离场）→ 跳过返场与游戏前对话
+ *   → 圣诞老人直接站到游戏前站定帧 → 弹「游戏开始」进入小游戏）。
+ *
+ * ① 阶段一 · 点亮与积雪（introOn / introT 仪式 0~6.0s + uSnow 0→1）：
+ *    灯珠爬树 T_BEAD0 0.5 → T_BEAD1 3.7 → 星核点亮 T_STAR 3.75 → 蓄力脉动 → 引爆 T_BURST 4.6
+ *    → 波前漫树与揭示（T_BURST 起 snowOn=true）→ T_END 6.0 收尾；之后积雪条件
+ *    snowOn && (ph.intro || santaShown) && !snowRefillPaused() && dragW <= shedW0(6 rad/s)
+ *    && t - snowGateT >= delay(5)，速率 1/span（默认 20s 满），满雪 latch snowMaxHit（阶段二前提）。
+ *    关 intro = 构造即亮树 + 满雪（uSnow=1 + snowMaxHit=true），直接进入阶段二。
+ *
+ * ② 阶段二 · 甩雪出场与降落（santaShown latch → launchSanta → santaStage='arrive'）：起始满雪亮树；
+ *    甩雪分支判定 snowMaxHit && uSnow<=0.001 && !santaShown && (本阶段及之后任一阶段开启)；
+ *    关 arrive：skipArrivalEntry + maybeRunSkippedEntry 等阶段一完成后以落地站定帧进入阶段三/跳过。
+ *
+ * ③ 阶段三 · 对话与施法（santaStage='talk' → magic）：起始于第一句气泡「哎呀呀！今天可忙坏我了…」
+ *    （openSantaDialog 三句 + 三选：圣诞树变紫 / 雪花变粉 / 保持原样）；onDialogChoose 起
+ *    magic{choice,t,stage:'transform'}：下车转身 SANTA_PART1_CLIP 1.0s 后开始补雪（紫色 5s 满雪并在
+ *    雪下换紫；粉色先 1.5s 天空渐粉再 5s 粉雪）→ completeMagicSnow 转 stage='final' 定格等点击气泡
+ *    → finishMagic 交棒阶段四（即将开始抛掷礼盒）。关 talk：applyTalkSkip（默认保持原样主题 + 满雪）
+ *    → enterPhaseGifts 进入阶段四/跳过。
+ *
+ * ④ 阶段四 · 抛礼、互动礼盒与退场（santaStage='rest' 静 SANTA_REST_GAP 2.0s → 'throw'）：
+ *    3 轮循环：每轮从剩余互动方式里随机取 2 种（强制「圣」在前两轮内出现）；本轮 pickGiftRoles 把 2 种掉落条件
+ *    （点击 / 同向快转 ≥5 持续 0.5s / 左右反复甩 / 上下反复摇 3 次 / 积雪压落 / 星冠）随机配给 2 只互动礼盒，
+ *    具体道具按 ROLE_ART 固定绑定互动方式；openGift 入奖励队列由 pumpRewardQueue 逐个弹；
+ *    星冠凝实（STAR_COND_GAP 30s + STAR_COND_IN 2.4s，或抛礼物时刻 triggerThrowStar 提前）后点击
+ *    animateStarBurst → releaseStarGift。gameOn 后 pumpGiftConditions 整段停判。
+ *    抛礼物播完（tRel>=SANTA_THROW_CLIP 5.95s）自动接退场动画（ph.gifts）：retreatT 0→0.55 停住弹两句
+ *    台词（openRetreatDialog）→ 播到 2.6 停稳 → 静 SANTA_TURN_DELAY 0.35s 播转身 1.35 →
+ *    静 SANTA_TAKEOFF_DELAY 0.35s 起飞 4.3 并飞出画面（applyStage6Done：retireSantaLayers 收起旧层）。
+ *    本阶段截止于本轮 2 只互动礼盒全部 phase='gone' + 奖励队列清空 + 圣诞老人已离场（pumpSanta 末尾判定）
+ *    → enterPhaseReturn。关 gifts：completeGiftsSkipped 直接视为本轮礼盒全部获得、圣诞老人已离场、
+ *    树上礼盒收起（hideTreeGiftsForGame + applyStage6Done）→ 进入阶段五/跳过。
+ *    减少动态降级：applyStage5Skip 不播抛礼动画但礼盒落树可互动、老人直接收起。
+ *
+ * ⑤ 阶段五 · 返场与游戏前对话（santaReturned / gameTalkStage）：enterPhaseReturn 调 startSantaReturn 建
+ *    returnGroup 复用出场帧与滑入轨迹（「雪花飘飘~~~」→「北风啸啸~~~」→「我回来啦~~~」停稳保持 2s 淡出）
+ *    → startSantaGame 交叉淡化上游戏动画层 → pumpSantaGame 按 SANTA_GAME_T 硬切 0→5.15s（frame_039）
+ *    暂停 → openRedeemTalk 四句 +「要兑换 / 先不兑换」→ openRedeemShop 模态商店（手动关闭等同先不兑换）
+ *    → startGameRulesTalk 八句问答（选「没有，请再讲一遍」从第 5 句重播）→ 点「我听懂了，来开始吧！」
+ *    = finishGameTalk（本阶段结束）。
+ *    关 return：enterAfterReturnSkip → showGameStand（老人摆到游戏前站定帧 5.15s、收起树上礼盒）
+ *    → 阶段六开启时直接 beginStage6Game（按背包记录分流保护礼盒 / 圣诞高尔夫）；阶段六也关闭则 enterEndingPhase。
+ *
+ * ⑥ 阶段六 · 保护礼盒小游戏（gameOn 置位后常驻本实例，phase：intro → grace → playing → won / lost）：
+ *    起始为「游戏开始」确认框：beginStage6Game 隐藏原面板与树上礼盒、只留 giftAnchor、uSnow 归 0
+ *    重新积雪、建 HUD 与游戏调参面板；intro 确认框（gameT 钉在 5.15 定格）→ 点开始 → grace 2s 3-2-1
+ *    （默认自转 0，gameT 接播 5.15→7.10 后进入末两帧挥手循环；圣诞高尔夫不播施法段，全程定格在面向镜头的
+ *    5.15s 帧、不侧身不循环）→ playing：spoolT 从 0 起，第 1 档 1s 内
+ *    0→50%，第 2 档从 accel2At（第 1 关 5s / 第 2 关 10s）起 1s 内 50%→100%，此刻弹一次「我要加速了哦~」；
+ *    |netSpeed| > danger 时按超速加权累计 dangerT，达 dangerHold 判 loseGame；surviveT 达 survive 判
+ *    winGame（冻结旋转 + 星冠炸开 + 胜利奖励弹窗 + 下一关/再玩一次）；每关本次进入只发一次奖励（rewardGiven
+ *    实例级、重进场景重置；第 1 关圣诞徽章「诞」、第 2 关圣诞徽章「快」；已领过再赢跳过奖励框直接结算）。最终关结算框「不玩了 / 再玩一次」：
+ *    「再玩一次」留在本阶段；「不玩了」（winGame 回调）→ enterEndingPhase（阶段六结束）。
+ *    本轮已胜利过的关卡（levelWonOnce）再经「重试本关 / 再玩一次」失败时，失败结算仍可
+ *    「进入下一关」（非最终关）或「不玩了」（最终关），也可继续「重试本关」，不会被卡住。
+ *    关 game：finishGameTalk / enterAfterReturnSkip 跳过「游戏开始」与两关小游戏，直接 enterEndingPhase；
+ *    树保持阶段五结束时的满雪与已选主题，树上互动礼盒收起，不重置积雪。
+ *
+ * ⑦ 阶段七 · 通关收尾与离场（受 ph.ending 控制）：enterEndingPhase 收起小游戏界面/对话，
+ *    圣诞树随即恢复到小游戏前（阶段五）的树态（restoreEndingTreeState）：满雪（uSnow=1）、
+ *    除 6 只互动礼盒外的装饰礼盒重新遍布树身（pumpSanta 的 endingGifts 静态分支逐帧摆放，
+ *    不可点击/无光束/无摇晃，6 只互动礼盒跳过不显示）、退出小游戏旋转控制（gameOn=false）
+ *    并收起悬挂礼盒，树交还普通缓速自转（0.125 rad/s）；
+ *    showEndingStand 定格在阶段四退场动画 0.55s 关键帧（frame_005，圣诞老人站在雪橇旁面向镜头，
+ *    即原退场停住说「为了感谢你刚刚帮我照看圣诞树…」的那一帧）并隐藏出场/抛礼/施法/游戏/返场各层；
+ *    本阶段复用退场动画时不显示圣诞老人旁的礼物口袋（stripRetreatSack，阶段四退场仍保留口袋）；
+ *    之后在该帧播收尾：「你太厉害了…」「那两个礼盒…你想兑换吗？」
+ *    （要兑换 → 兑换商店关闭后 / 先不兑换）→「那我就不陪你了，我要去休息了」→ startEndingLeave
+ *    从 0.55s 关键帧继续播阶段四退场动画（0.55→2.6s）→ 转身 → 起飞撤离动画彻底离场（跳过旧的两句
+ *    退场台词与「拜拜」气泡）；离场期间圣诞树保持恢复后的树态与缓缓自转。
+ *    关 ending：finishEndingSkipped 跳过收尾对话与离场动画，圣诞老人/雪橇驯鹿收起，但阶段七结束态
+ *    仍恢复圣诞树（满雪、装饰礼盒遍布、缓缓自转）直接成立。
+ *
+ * ⑧ 阶段八 · 流程完成提示与退出（受 ph.exit 控制，默认开启）：maybeEnterExitPhase 在阶段七结束
+ *    （圣诞老人彻底离场：endingLeave 下起飞位移完成后 takeoffT 达 MOVE_T0+MOVE_T；减少动态则为
+ *    endingLeaveT 达 SANTA_XFADE）或阶段七跳过（!ph.ending，结束态直接成立）时触发一次；
+ *    开启时 showExitConfirm 弹出系统确认框「恭喜你！已完成本次流程，是否退出？」：
+ *    「是」→ goGallery 返回画廊；「否」→ 关闭弹框留在最终场景（满雪亮树、装饰礼盒遍布、缓缓自转）。
+ *    关 exit：不弹提示，阶段七结束后直接停留在最终场景。
+ *
+ * 销毁：dispose 关闭全部气泡 / 对话框 / 商店 / 奖励 / 退出确认框并释放 owned 资源；实例级锁
+ * （santaShown / santaReturned / gameOn）随重建实例重置，画廊↔详情往返即可重看整段流程。
+ */
 import * as THREE from 'three';
 import { motionOf, reducedMotion, type Quality } from '../core/quality';
 import type { FrameCtx, ParticleScene, SceneInstance } from './types';
 import { GIFT_ITEMS, showGiftReward, type GiftRewardHandle } from '../ui/giftReward';
+import { clearAllGifts, findProp, hasGift, hasGiftInAnyWork } from '../ui/backpack';
+import { mountChristmasBgm, type SceneBgmHandle } from '../ui/sceneBgm';
 import artZhouUrl from '../assets/art-words/zhou.webp?url';
 import artTingUrl from '../assets/art-words/ting.webp?url';
 import artYiUrl from '../assets/art-words/yi.webp?url';
 import artWenUrl from '../assets/art-words/wen.webp?url';
 import artTaoUrl from '../assets/art-words/tao.webp?url';
 import artYanUrl from '../assets/art-words/yan.webp?url';
+import badgeShengUrl from '../assets/badges/sheng.webp?url';
+import badgeDanUrl from '../assets/badges/dan.webp?url';
+import badgeKuaiUrl from '../assets/badges/kuai.webp?url';
+import badgeLeUrl from '../assets/badges/le.webp?url';
 import { showSantaDialog, showSantaFarewell, type SantaDialogChoice, type SantaDialogHandle, type SantaFarewellHandle } from '../ui/santaDialog';
+import { goGallery } from '../ui/router';
+import { SceneGuide, takeGuideEntryChoice, type GuideContent } from '../ui/guide';
+import { takePureModeEntry } from '../ui/pureMode';
 import santaPointsUrl from '../assets/santa-points.bin?url';
 import santaThrowPointsUrl from '../assets/santa-throw-points.bin?url';
 import santaCastPointsUrl from '../assets/santa-cast-points.bin?url';
@@ -40,6 +141,145 @@ const smooth = (a: number, b: number, x: number) => {
   return t * t * (3 - 2 * t);
 };
 
+/* ---------------- 保护礼盒小游戏（插入自 tree10） ----------------
+   规则问答选「我听懂了，来开始吧！」后接管旋转：
+   第 1 关：默认自转 +11，GO 后第 1 档先加速到 5.5（50%），|转速| > 5 持续 3s 礼物被甩落，撑满 10s 胜利；GO 后第 5 秒进入第 2 档加速。
+   第 2 关：默认自转 +25，|转速| > 8 持续 2s 礼物被甩落，撑满 20s 胜利；GO 后第 10 秒进入第 2 档加速。
+   1 游戏单位 = GAME_SPEED_SCALE rad/s；闯关进度与独立场景 tree10 共用同一本地 key。 */
+const GAME_SPEED_SCALE = 0.4;
+const GAME_SPEED_SMOOTH = 0.15;
+const GAME_GAUGE_WARP = 3;
+const GAME_OVERSPEED_GAIN = 1;
+const GAME_OVERSPEED_MAX = 4;
+const GAME_SPOOL_STAGE = 1;
+const GAME_GAUGE_SMOOTH = 0.1;
+// 默认自转第 2 档加速（50%→100%）期间圣诞老人的气泡台词
+const GAME_ACCEL_MSG = '我要加速了哦~';
+const GAME_ACCEL_IN = 0.22;
+const GAME_ACCEL_HOLD = GAME_SPOOL_STAGE + 0.35;
+const GAME_ACCEL_OUT = 0.5;
+const WIN_BANNER_MS = 1300;
+// 阶段六两关胜利奖励：圣诞徽章（第 1 关「诞」、第 2 关「快」），替换原先的神秘礼盒
+const WIN_GIFTS = [
+  { id: 'badge-dan', name: '诞', desc: '稳住别慌，礼盒稳稳撑到钟响！', tag: '第 1 关', title: '获得圣诞徽章', image: badgeDanUrl },
+  { id: 'badge-kuai', name: '快', desc: '风火轮都转冒烟了，还搁这【快】呢？', tag: '第 2 关', title: '获得圣诞徽章', image: badgeKuaiUrl },
+];
+for (const g of WIN_GIFTS) GIFT_ITEMS[g.id] = { id: g.id, name: g.name, desc: g.desc, tag: g.tag, image: g.image };
+
+/* ---------------- 阶段六 · 圣诞高尔夫（已获得「诞」「快」后再次进入阶段六触发） ---------------- */
+// 圣诞树为 0 米起点，击球道沿世界 +X 方向展开；1 米折算成 0.62 世界单位。
+// 场地基准显示范围 30 米（0~30 米刻度）；击球距离不设上限，超出时赛道按落点延长、刻度继续按 5 米直排，
+// 场景比例始终不变（不缩小），飞行期间镜头按礼盒当前位置同步跟随（不提前飞向落点），礼盒到哪镜头跟到哪。
+// 相机切到拉远侧视：树在画面左侧，击球道与落点区在右侧，镜头高度/距离固定，只左右平移。
+const GOLF_WORLD_PER_M = 0.62;
+const GOLF_MIN_RANGE = 30;
+const GOLF_GROUND_Y = BASE_Y - 0.125;
+const GOLF_SWIPE = 0.0058;
+const GOLF_SPEED_SMOOTH = 0.12;
+const GOLF_TICK_STEP = 5;
+/** 固定视野半宽（世界单位）：不随距离缩放，只平移镜头 */
+const GOLF_VIEW_HALF_W = 11.8;
+/** 基准镜头中心（30 米量程时的取景中心） */
+const GOLF_BASE_CENTER_X = 8.6;
+/** 落点停在画面中心右侧的偏移（世界单位），约在画面 73% 宽度处；也是飞行中镜头跟随礼盒的跟随线 */
+const GOLF_FOLLOW_OFFSET = 5.5;
+/** 瞄准取景时目标区右侧的留白（世界单位） */
+const GOLF_AIM_MARGIN = 1.5;
+const GOLF_VIEW_MIN_Z = 24;
+const GOLF_CAM_Y = 2.5;
+const GOLF_LOOK_Y = -1.15;
+/** 赛道长度向上取整到 5 米的倍数，最小为 GOLF_MIN_RANGE */
+const golfCeil5 = (m: number): number => Math.max(GOLF_MIN_RANGE, Math.ceil(m / 5 - 1e-9) * 5);
+/** 速度→距离的压缩指数（<1）：落点距离(米) = 力度系数 × |ω|^GOLF_POWER_GAMMA。
+ *  角度换算为 1px 位移 = GOLF_SWIPE 弧度，按真实鼠标手速校准：1000px/s ≈ 5.8 rad/s。
+ *  默认力度 3.0 时：300px/s≈4m、600px/s≈7.5m、1000px/s≈10m、1500px/s≈14m、2000px/s≈17m、
+ *  3000px/s≈22m、4000px/s≈27m、6000px/s≈36m、8000px/s≈44m、10000px/s≈52m。
+ *  高速段被大幅压缩：普通手速拖拽只落在 10~25 米，想打 40 米以上必须非常快地甩；
+ *  距离仍无上限、随角速度单调递增 */
+const GOLF_POWER_GAMMA = 0.7;
+/** 最小落点距离（米）：几乎没转起来时也至少飞出这么远 */
+const GOLF_MIN_DIST = 0.8;
+interface GolfConfig {
+  /** 力度系数：距离(米) = |ω|(rad/s)^GOLF_POWER_GAMMA × power */
+  power: number;
+  minTarget: number;
+  maxTarget: number;
+}
+/** 高尔夫两关：允许误差按关卡固定（第 1 关 ±2 米、第 2 关 ±1 米），目标距离每杆在 golfCfg 区间内随机 */
+const GOLF_LEVELS = [{ tol: 2 }, { tol: 1 }] as const;
+/** 高尔夫两关首次胜利奖励：第 1 关圣诞徽章「乐」、第 2 关最后一个艺术字「闫」 */
+const GOLF_WIN_GIFTS = [
+  { id: 'badge-le', title: '获得圣诞徽章', desc: '第一杆就命中，今天的「乐」子有着落啦！' },
+  { id: 'art-yan', title: '获得艺术字', desc: '闫出必行！！' },
+] as const;
+const GOLF_DEFAULT: GolfConfig = { power: 3.0, minTarget: 12, maxTarget: 22 };
+const GOLF_LIMITS = {
+  power: [1.5, 6] as readonly [number, number],
+  target: [8, 30] as readonly [number, number],
+};
+const GOLF_RULES_TALK_LINES = [
+  '那就先这样叭！',
+  '难得过节，这次咱们换个新玩法——【圣诞高尔夫】！',
+  '我会先给你一个目标距离和误差范围，比如 15 米 ±2 米',
+  '一共两关，每关首次胜利都有奖励哦~',
+  '按住鼠标左键转动圣诞树，松手礼物就会飞出去，转得越快飞得越远',
+  '礼物落地后，离圣诞树的距离落在目标范围内，就算你赢！',
+  '你听懂游戏规则了吗？',
+] as const;
+const GOLF_RULES_REPEAT_FROM = 4;
+interface GameParams {
+  base: number;
+  danger: number;
+  dangerHold: number;
+  recover: number;
+  survive: number;
+  grace: number;
+  swipe: number;
+  accel2At: number;
+}
+const LEVELS: GameParams[] = [
+  { base: 11, danger: 5, dangerHold: 3, recover: 0.5, survive: 10, grace: 2, swipe: 0.0058, accel2At: 5 },
+  { base: 25, danger: 8, dangerHold: 2, recover: 0.5, survive: 20, grace: 2, swipe: 0.0058, accel2At: 10 },
+];
+function levelParams(idx: number): GameParams {
+  const i = Math.min(Math.max(0, Math.floor(idx)), LEVELS.length - 1);
+  return { ...LEVELS[i] };
+}
+const GAME_LIMITS: Record<keyof GameParams, [number, number]> = {
+  base: [0, 60],
+  danger: [0, 60],
+  dangerHold: [0.2, 6],
+  recover: [0.05, 3],
+  survive: [2, 60],
+  grace: [0, 5],
+  swipe: [0.001, 0.02],
+  accel2At: [0, 60],
+};
+const LEVEL_PROGRESS_KEY = 'gifts-for-Ting:tree10-level';
+function readLevelCleared(): number {
+  try {
+    const raw = localStorage.getItem(LEVEL_PROGRESS_KEY);
+    if (!raw) return 0;
+    const parsed = JSON.parse(raw) as { cleared?: unknown };
+    const n = Math.floor(Number(parsed.cleared));
+    if (Number.isFinite(n)) return Math.min(LEVELS.length, Math.max(0, n));
+  } catch {
+    /* 隐私模式或损坏的数据当没有进度 */
+  }
+  return 0;
+}
+function saveLevelCleared(cleared: number): void {
+  try {
+    localStorage.setItem(LEVEL_PROGRESS_KEY, JSON.stringify({ cleared }));
+  } catch {
+    /* 忽略存储失败 */
+  }
+}
+const GIFT_TILT_REST = 0.55;
+const GIFT_TILT_MAX = 1.45;
+const GIFT_TILT_SCALE = 15;
+const GIFT_TILT_TAU = 0.35;
+
 /* 出场仪式时间轴（秒）：纯黑 → 灯珠自下而上逐颗点亮并照亮附近 → 星冠凝实
    → 炸开，光以球面波从树顶漫过整棵树和远景 → 全场亮起 */
 const T_BEAD0 = 0.5;
@@ -58,17 +298,17 @@ const STAR_SCATTER_DUR = 0.9;
 /** 积雪节奏：从积雪起点到积满用多久 */
 const SNOW_SPAN = 20;
 /** 积雪延迟：星核引爆后等多久开始积雪、甩雪停下后等多久恢复积雪，两处共用这一个参数 */
-const SNOW_DELAY = 0;
+const SNOW_DELAY = 5;
 // 甩雪：旋转角速度超过 SHED_W0 才离心脱雪（慢拖和自转都甩不动），
 // 超出部分每 rad/s 按 SHED_RATE 的速度甩落，每单位雪量抛 SHED_EMIT 颗雪粒。
-// 下面这些默认值全部暴露在详情页右下角的调参面板里，可实时修改，并保存到浏览器本地
+// 下面这些默认值全部暴露在纯享模式调参面板里（仅纯享会话显示），可实时修改，并保存到浏览器本地
 const SHED_W0 = 6;
 const SHED_RATE = 0.34;
 const SHED_EMIT = 8000;
 // 池容量要接得住密度上限 15000 时一次全甩的在飞峰值（约 5000+），否则旧粒子会被中途回收
 const SHED_POOL = 6000;
 
-type Tree8PhaseKey = 'ceremony' | 'snow' | 'arrive' | 'talk' | 'throwGifts' | 'retreat';
+type Tree8PhaseKey = 'intro' | 'arrive' | 'talk' | 'gifts' | 'return' | 'game' | 'ending' | 'exit';
 type Tree8PhaseState = Record<Tree8PhaseKey, boolean>;
 interface Tree8SnowParams {
   delay: number;
@@ -92,18 +332,25 @@ const SNOW_LIMITS: Record<keyof Tree8SnowParams, [number, number]> = {
   shedEmit: [4000, 15000],
 };
 const PHASE_DEFAULTS: Tree8PhaseState = {
-  ceremony: false,
-  snow: false,
+  intro: true,
   arrive: true,
   talk: true,
-  throwGifts: true,
-  retreat: true,
+  gifts: true,
+  return: true,
+  game: true,
+  ending: true,
+  exit: true,
 };
-const PANEL_STORAGE_KEY = 'gifts-for-Ting:tree9-panel';
+const PANEL_STORAGE_KEY = 'gifts-for-Ting:tree13-panel';
+// 本地存储版本：默认阶段开关随版本生效，旧版本只沿用雪参数、phases 丢弃改读新默认
+const PANEL_VERSION = 5;
 
 interface StoredPanelState {
+  v?: number;
   snow?: Partial<Record<keyof Tree8SnowParams, unknown>>;
   phases?: Partial<Record<Tree8PhaseKey, unknown>>;
+  /** 调参面板「礼盒显示」开关（默认开）：关闭后圣诞树上不显示任何礼盒 */
+  gifts?: unknown;
 }
 
 function readStoredPanel(): StoredPanelState {
@@ -133,20 +380,27 @@ function loadSnowParams(): Tree8SnowParams {
 }
 
 function loadPhaseState(): Tree8PhaseState {
-  const out = { ...PHASE_DEFAULTS };
-  const saved = readStoredPanel().phases;
-  if (saved && typeof saved === 'object') {
-    for (const key of Object.keys(PHASE_DEFAULTS) as Tree8PhaseKey[]) {
-      const v = saved[key];
-      if (typeof v === 'boolean') out[key] = v;
-    }
-  }
-  return out;
+  // 阶段控制开关已从调参面板隐藏（仅开发阶段使用）：正式流程固定全部阶段开启，
+  // 不再读取 localStorage 里旧版本保存的阶段开关，避免玩家被旧的「关闭」值卡住流程
+  return { ...PHASE_DEFAULTS };
 }
+
+const GIFT_VISIBLE_DEFAULT = true;
+
+function loadGiftVisible(): boolean {
+  const v = readStoredPanel().gifts;
+  return typeof v === 'boolean' ? v : GIFT_VISIBLE_DEFAULT;
+}
+
+/** 调参面板「礼盒显示」开关的模块级状态（本地持久化；改后当前场景立即生效） */
+let treeGiftVisible = loadGiftVisible();
 
 function savePanelState(snow: Tree8SnowParams, phases: Tree8PhaseState): void {
   try {
-    window.localStorage.setItem(PANEL_STORAGE_KEY, JSON.stringify({ snow, phases }));
+    window.localStorage.setItem(
+      PANEL_STORAGE_KEY,
+      JSON.stringify({ v: PANEL_VERSION, snow, phases, gifts: treeGiftVisible }),
+    );
   } catch {
     // 隐私模式/存储被禁用时只保留本次会话状态
   }
@@ -160,8 +414,8 @@ function clearPanelState(): void {
   }
 }
 
-// 阶段开关（详情页调参面板可切）：挂在模块作用域并持久化到浏览器本地；
-// 场景构造时拍快照，所以开关「重进场景才生效」，不打断正在播的画面
+// 阶段开关已从调参面板隐藏（仅开发阶段使用）：固定在模块作用域并始终全开，
+// 场景构造时拍快照（ph），正式流程不再读取本地存储里的阶段开关
 const phaseState: Tree8PhaseState = loadPhaseState();
 
 /** 高度比例 u(0 尖 → 1 底) 处的树表半径，含分层裙摆 */
@@ -1252,7 +1506,7 @@ function buildBurst(n: number): THREE.BufferGeometry {
   return g;
 }
 
-/* ---------------- 阶段三：圣诞老人出场 ---------------- */
+/* ---------------- 阶段二：甩雪出场与降落 ---------------- */
 const POOF_POOL = 160;
 // 施法期五彩粒子池：从左下角圣诞老人手部喷出，向左上方（树/夜空方向）蔓延并逐渐淡出
 const CAST_SPARK_POOL = 320;
@@ -1304,7 +1558,7 @@ const SANTA_SIZE_FINE = 2.0;
 // 即朝左上、末段平缓减速）飞向左上树冠，飞满 SANTA_GIFT_FLY 秒后钉在树冠 3D 表面随树旋转；
 // 其余礼盒不再占用飞行动画，直接在各自树冠落点缓慢淡入随树旋转，不再消失。画风沿用源片
 // 9 个编号的独立帧（缺帧时取最近可用帧，绝不闪烁），落点按分层树冠表面最远点采样铺满整棵树。
-// 每次进场另按高度分层+方位分扇区均衡随机挑 6 只互动礼盒，挂金色呼吸光环，悬停提亮+手型光标。
+// 每轮按高度分层+方位分扇区均衡随机挑 2 只互动礼盒，挂金色呼吸光环，悬停提亮+手型光标。
 const SANTA_THROW_T = [
   0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0, 1.1, 1.25, 1.75, 1.95, 2.05, 2.15,
   2.25, 2.35, 2.45, 2.55, 2.65, 2.75, 2.85, 2.95, 3.05, 3.15, 3.25, 3.35, 3.45, 3.55, 3.65,
@@ -1312,7 +1566,7 @@ const SANTA_THROW_T = [
   5.85, 5.95,
 ];
 const SANTA_THROW_CLIP = 5.95; // 新动画末帧时间戳 = 总长，按源片 1× 时间戳硬切
-// 阶段六退场动画（撤退/圣诞老人退场/1，tree8 专用 18 帧点集，0~2.60s；源片 2.90/3.00 的
+// 阶段四退场动画（撤退/圣诞老人退场/1，tree8 专用 18 帧点集，0~2.60s；源片 2.90/3.00 的
 // 「抬手抬缰绳」两帧删去，共用 20 帧 bin 保持不动给 tree7）：抛礼物结束接播，播到 0.55s
 // 停在「圣诞老人站在雪橇旁」关键帧弹出两句台词（两次点击逐句推进），点击完继续播到 2.6s
 // 停在圣诞老人坐进雪橇、双手放低的末帧
@@ -1348,11 +1602,13 @@ const SANTA_TAKEOFF_MOVE_CURVE = 1.35; // 竖直分量幂次 >1：轨迹先近�
 const SANTA_TAKEOFF_BYE_T = SANTA_TAKEOFF_MOVE_T0;
 const SANTA_TAKEOFF_BYE_IN = 0.18;    // 弹出淡入时长（s）
 const SANTA_TAKEOFF_BYE_TEXT = '拜拜~~~~~~~~~~~~~~~~~';
-// 回归气泡：6 只互动礼盒全部打开后圣诞老人再次从左上角出场，复用出场动画与头部锚点；
-// 气泡随出场滑入弹出，停稳后再停留片刻淡出
-const SANTA_RETURN_TEXT = '我回来啦~~~~~~~';
+// 回归气泡：本轮 2 只互动礼盒全部打开后圣诞老人再次从左上角出场，复用出场动画与头部锚点；
+// 气泡随出场滑入分段切换：滑入前半「雪花飘飘~~~」、后半「北风啸啸~~~」，落定后「我回来啦~~~」
+// 保持片刻淡出，再接管返场追加动画层
+const SANTA_RETURN_LINES = ['雪花飘飘~~~', '北风啸啸~~~', '我回来啦~~~'] as const;
 const SANTA_RETURN_IN = 0.22;          // 气泡淡入时长（s）
-const SANTA_RETURN_HOLD_T = 4.0;       // 停稳后气泡保持时长（s）
+const SANTA_RETURN_OUT = 0.22;         // 滑入段前两句交接前的淡出时长（s）
+const SANTA_RETURN_HOLD_T = 2.0;       // 停稳后「我回来啦」气泡保持时长（s）
 const SANTA_RETURN_FADE = 0.6;         // 气泡淡出时长（s）
 // 返场气泡收尾后追加动画（圣诞老人玩游戏 45 帧，源抠图已去除雪橇后背礼物口袋；
 // 源片第 46 帧 7.60s 面部残缺，未纳入）：
@@ -1362,9 +1618,37 @@ const SANTA_GAME_T = [
   2.05, 2.15, 2.25, 2.4, 2.5, 2.6, 2.75, 2.85, 2.95, 3.05, 3.15, 3.25, 3.35, 3.45, 3.55, 3.65,
   3.75, 3.85, 3.95, 4.05, 4.2, 4.3, 5.15, 5.75, 5.85, 5.95, 6.25, 6.55, 7.1,
 ];
-const SANTA_GAME_CLIP = 7.1;           // 末帧时间戳 = 总长，播完后末两帧循环做挥手游戏动画
+const SANTA_GAME_CLIP = 7.1;           // 末帧时间戳 = 总长；保护礼盒播完后末两帧循环挥手，圣诞高尔夫全程定格 5.15s 面向镜头帧
 const SANTA_GAME_LOOP_DT = 0.55;       // 末两帧交替间隔（s，取源片 44→45 帧时间差）
 const SANTA_GAME_XFADE = 0.5;          // 返场站定末帧 → 游戏动画首帧交叉淡化时长（s），盖过两套源片色差
+// 返场追加动画 5.15s（frame_039）圣诞老人下车走到树左侧面向镜头：暂停播对话与规则问答
+const SANTA_GAME_TALK_T = 5.15;
+const SANTA_GAME_TALK_ANCHOR: readonly [number, number] = [209, 332];
+const REDEEM_TALK_LINES = [
+  '啧啧，咧咧咧，礼物全被你找到啦！',
+  '你问我这些【字】有什么用？',
+  '如果收集齐一套，可以向我兑换礼物哦~',
+  '你现在要兑换吗？',
+] as const;
+const GAME_RULES_TALK_LINES = [
+  '那就先这样叭！',
+  '难得过节，我们来玩点小游戏吧！',
+  '如果你赢了，有小奖励哦~',
+  '游戏的名字叫做，【保护礼盒】',
+  '游戏开始后，我会控制圣诞树旋转并试图让圣诞树上的礼盒被甩落',
+  '你需要通过反向旋转圣诞树来控制旋转速度不让礼盒掉落',
+  '如果礼盒坚持到指定时间，则视为你胜利，否则倒计时结束前礼盒被甩落，则视为我胜利。',
+  '你听懂游戏规则了吗？',
+] as const;
+const GAME_RULES_REPEAT_FROM = 4;
+// 两关全部通关后的收尾对话：定格在阶段四退场 0.55s 关键帧（frame_005）→ 问是否兑换 → 道别后继续播退场动画离开
+const GAME_ENDING_LINES = [
+  '你太厉害了，我一把老骨头再转下去要散架了',
+  '那两个礼盒你就拿着吧，你想要兑换礼物吗？',
+] as const;
+/** 阶段六本次实际玩的是圣诞高尔夫（二次进入）时，收尾第一句改用与高尔夫相符的夸奖 */
+const GOLF_ENDING_LEAD_LINE = '想不到你能将力度把握的如此精准！';
+const GAME_ENDING_BYE_LINE = '那我就不陪你了，我要去休息了';
 // 42 帧每帧圣诞老人帽顶（画布 px，起飞帧自身坐标；由点集红袍像素顶部算出）
 const SANTA_TAKEOFF_ANCHOR: Array<[number, number]> = [
   [442, 345], [441, 344], [441, 344], [441, 344], [477, 346], [750, 349], [808, 346], [907, 346],
@@ -1394,8 +1678,443 @@ function hideOldRig(sx: number, sy: number): boolean {
   if (sx >= 606 && Math.abs(sy - tableY(TURN_CUT_X, TURN_CUT_Y, sx)) <= 11) return true;
   return false;
 }
+interface SantaTalkChoice {
+  label: string;
+  dot: string;
+  onClick: () => void;
+}
+interface SantaTalkBubbleHandle {
+  readonly open: boolean;
+  setLine: (text: string, onClick?: () => void, choices?: SantaTalkChoice[]) => void;
+  setAnchor: (x: number, y: number) => void;
+  close: () => void;
+}
+
+/** 返场对话气泡：沿用圣诞老人对话外观，支持逐句点击/末尾选项，锚点由场景逐帧喂入 */
+function showSantaTalkBubble(tailFrac = 0.08): SantaTalkBubbleHandle {
+  const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const stop = (e: Event) => e.stopPropagation();
+  const blocker = document.createElement('div');
+  blocker.style.cssText = 'position:fixed;inset:0;z-index:78;background:transparent;';
+  for (const ev of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel']) {
+    blocker.addEventListener(ev, stop);
+  }
+
+  const bubble = document.createElement('div');
+  bubble.setAttribute('role', 'dialog');
+  bubble.setAttribute('aria-live', 'polite');
+  bubble.style.cssText =
+    'position:fixed;left:0;top:0;z-index:80;width:min(392px,calc(100vw - 24px));box-sizing:border-box;' +
+    'padding:14px 18px 13px;border-radius:16px;text-align:left;' +
+    'background:linear-gradient(165deg,rgba(12,26,20,.97),rgba(5,11,8,.98));' +
+    'border:1px solid rgba(255,217,138,.42);color:#e6f5ec;' +
+    'box-shadow:0 18px 48px rgba(0,0,0,.58),inset 0 0 0 1px rgba(95,227,161,.05);' +
+    'font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;user-select:none;-webkit-user-select:none;';
+  for (const ev of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel']) {
+    bubble.addEventListener(ev, stop);
+  }
+
+  const tail = document.createElement('div');
+  tail.style.cssText =
+    'position:absolute;bottom:-8px;width:14px;height:14px;background:#060c09;' +
+    'border-right:1px solid rgba(255,217,138,.42);border-bottom:1px solid rgba(255,217,138,.42);' +
+    'transform:rotate(45deg);';
+
+  const eyebrow = document.createElement('div');
+  eyebrow.textContent = '圣诞老人';
+  eyebrow.style.cssText = 'margin-bottom:5px;color:#ffd98a;font-size:11.5px;letter-spacing:.18em;';
+
+  const textEl = document.createElement('div');
+  textEl.style.cssText =
+    'font-size:14.5px;line-height:1.7;color:#e9f8f0;min-height:50px;white-space:pre-wrap;';
+
+  const actions = document.createElement('div');
+  actions.style.cssText = 'margin-top:8px;';
+  bubble.append(tail, eyebrow, textEl, actions);
+
+  let closed = false;
+  let lineClick: (() => void) | null = null;
+  let anchorX = window.innerWidth * 0.35;
+  let anchorY = window.innerHeight * 0.5;
+  let bw = 392;
+  let bh = 140;
+  const measure = () => {
+    bw = bubble.offsetWidth || 392;
+    bh = bubble.offsetHeight || 140;
+  };
+  const tf = Math.min(0.9, Math.max(0.02, tailFrac));
+  const place = () => {
+    const maxLeft = Math.max(12, window.innerWidth - bw - 12);
+    const maxTop = Math.max(12, window.innerHeight - bh - 12);
+    const left = Math.min(Math.max(anchorX - bw * tf, 12), maxLeft);
+    const top = Math.min(Math.max(anchorY - bh - 16, 12), maxTop);
+    bubble.style.left = left + 'px';
+    bubble.style.top = top + 'px';
+    tail.style.left = Math.min(Math.max(anchorX - left - 7, 18), bw - 32) + 'px';
+  };
+  const choiceButton = (ch: SantaTalkChoice): HTMLButtonElement => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    const dot = document.createElement('span');
+    dot.style.cssText =
+      `display:inline-block;width:8px;height:8px;margin-right:8px;border-radius:50%;background:${ch.dot};vertical-align:1px;`;
+    const label = document.createElement('span');
+    label.textContent = ch.label;
+    btn.append(dot, label);
+    btn.style.cssText =
+      'display:block;width:100%;margin-top:6px;padding:8px 10px;box-sizing:border-box;text-align:left;' +
+      'border-radius:9px;border:1px solid rgba(95,227,161,.32);background:rgba(95,227,161,.08);' +
+      'color:#dffbec;font:13px/1.45 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;' +
+      'letter-spacing:.02em;cursor:pointer;transition:background .16s,border-color .16s,color .16s;';
+    btn.addEventListener('pointerenter', () => {
+      btn.style.background = 'rgba(95,227,161,.18)';
+      btn.style.borderColor = 'rgba(95,227,161,.68)';
+      btn.style.color = '#ffffff';
+    });
+    btn.addEventListener('pointerleave', () => {
+      btn.style.background = 'rgba(95,227,161,.08)';
+      btn.style.borderColor = 'rgba(95,227,161,.32)';
+      btn.style.color = '#dffbec';
+    });
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (!closed) ch.onClick();
+    });
+    return btn;
+  };
+  const setLine = (text: string, onClick?: () => void, choices?: SantaTalkChoice[]) => {
+    if (closed) return;
+    const changed = textEl.textContent !== text;
+    lineClick = onClick ?? null;
+    if (changed) {
+      textEl.textContent = text;
+      if (!reduced) textEl.animate([{ opacity: 0.35 }, { opacity: 1 }], { duration: 160, easing: 'ease-out' });
+    }
+    actions.replaceChildren();
+    if (choices?.length) {
+      bubble.style.cursor = 'default';
+      for (const ch of choices) actions.appendChild(choiceButton(ch));
+    } else {
+      bubble.style.cursor = lineClick ? 'pointer' : 'default';
+      if (lineClick) {
+        const hint = document.createElement('div');
+        hint.textContent = '点击继续 ▸';
+        hint.style.cssText = 'text-align:right;color:#9fd8bd;font-size:11.5px;letter-spacing:.08em;';
+        actions.appendChild(hint);
+      }
+    }
+    measure();
+    place();
+  };
+  bubble.addEventListener('click', () => {
+    if (closed || !lineClick) return;
+    lineClick();
+  });
+
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    window.removeEventListener('resize', place);
+    bubble.remove();
+    blocker.remove();
+  };
+  const handle: SantaTalkBubbleHandle = {
+    get open() {
+      return !closed;
+    },
+    setLine,
+    setAnchor(x: number, y: number) {
+      if (closed) return;
+      anchorX = x;
+      anchorY = y;
+      place();
+    },
+    close,
+  };
+
+  document.body.append(blocker, bubble);
+  window.addEventListener('resize', place);
+  if (!reduced) {
+    bubble.animate(
+      [
+        { opacity: 0, transform: 'translateY(10px) scale(.94)' },
+        { opacity: 1, transform: 'translateY(0) scale(1)' },
+      ],
+      { duration: 240, easing: 'cubic-bezier(.2,.9,.25,1)' },
+    );
+  }
+  return handle;
+}
+
+interface RedeemShopHandle {
+  readonly open: boolean;
+  close: () => void;
+  dispose: () => void;
+}
+
+/** 兑换商店三件稀有道具：集齐对应道具（按背包获得记录，任意作品均可）后可兑换，兑换前只显示黑色问号 */
+interface RedeemOffer {
+  itemId: string;
+  requires: readonly string[];
+  needLabel: string;
+}
+const REDEEM_OFFERS: readonly RedeemOffer[] = [
+  {
+    itemId: 'pendant-yan-yi-ting',
+    requires: ['art-yan', 'art-yi', 'art-ting'],
+    needLabel: '集齐艺术字 闫、怡、婷',
+  },
+  {
+    itemId: 'pendant-zhou-wen-tao',
+    requires: ['art-zhou', 'art-wen', 'art-tao'],
+    needLabel: '集齐艺术字 周、文、涛',
+  },
+  {
+    itemId: 'record-christmas',
+    requires: ['badge-sheng', 'badge-dan', 'badge-kuai', 'badge-le'],
+    needLabel: '集齐徽章 圣、诞、快、乐',
+  },
+];
+const REDEEM_WORK_ID = 'tree13';
+
+/** 圣诞兑换商店页面：点「要兑换」弹出，手动关闭后回到对话流程 */
+function showRedeemShop(onClose: () => void): RedeemShopHandle {
+  const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const stop = (e: Event) => e.stopPropagation();
+  const overlay = document.createElement('div');
+  overlay.style.cssText =
+    'position:fixed;inset:0;z-index:96;display:flex;align-items:center;justify-content:center;padding:20px;' +
+    'box-sizing:border-box;background:rgba(2,6,4,.66);backdrop-filter:blur(7px);-webkit-backdrop-filter:blur(7px);' +
+    'font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;';
+  for (const ev of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel']) {
+    overlay.addEventListener(ev, stop);
+  }
+
+  const dialog = document.createElement('div');
+  dialog.setAttribute('role', 'dialog');
+  dialog.setAttribute('aria-modal', 'true');
+  dialog.setAttribute('aria-label', '圣诞兑换商店');
+  dialog.style.cssText =
+    'position:relative;width:min(640px,100%);max-height:calc(100vh - 40px);overflow:auto;box-sizing:border-box;' +
+    'padding:28px 24px 22px;text-align:center;border-radius:20px;' +
+    'background:linear-gradient(165deg,rgba(12,26,20,.98),rgba(5,11,8,.99));' +
+    'border:1px solid rgba(255,217,138,.42);color:#e6f5ec;' +
+    'box-shadow:0 28px 80px rgba(0,0,0,.68),inset 0 0 0 1px rgba(95,227,161,.05);';
+
+  const closeBtn = document.createElement('button');
+  closeBtn.type = 'button';
+  closeBtn.textContent = '×';
+  closeBtn.setAttribute('aria-label', '关闭商店');
+  closeBtn.style.cssText =
+    'position:absolute;top:12px;right:14px;width:30px;height:30px;padding:0;border-radius:999px;' +
+    'border:1px solid rgba(255,217,138,.32);background:rgba(255,217,138,.06);color:#ffd98a;' +
+    'font:17px/1 ui-monospace,monospace;cursor:pointer;transition:color .18s,border-color .18s,background .18s;';
+  closeBtn.addEventListener('pointerenter', () => {
+    closeBtn.style.color = '#fff6dc';
+    closeBtn.style.borderColor = 'rgba(255,217,138,.72)';
+    closeBtn.style.background = 'rgba(255,217,138,.15)';
+  });
+  closeBtn.addEventListener('pointerleave', () => {
+    closeBtn.style.color = '#ffd98a';
+    closeBtn.style.borderColor = 'rgba(255,217,138,.32)';
+    closeBtn.style.background = 'rgba(255,217,138,.06)';
+  });
+
+  const eyebrow = document.createElement('div');
+  eyebrow.textContent = 'CHRISTMAS REDEEM SHOP';
+  eyebrow.style.cssText = 'margin-bottom:10px;color:#ffd98a;font-size:11px;letter-spacing:.24em;';
+
+  const title = document.createElement('h3');
+  title.textContent = '圣诞兑换商店';
+  title.style.cssText = 'margin:0 0 10px;font-size:23px;font-weight:700;letter-spacing:.08em;color:#fff8e8;';
+
+  const desc = document.createElement('p');
+  desc.textContent = '集齐指定道具，就可以在这里兑换稀有圣诞礼物啦~';
+  desc.style.cssText = 'margin:0 0 18px;color:#b9d8c8;font-size:12.5px;line-height:1.75;';
+
+  let rewardOpen = false;
+  let rewardHandle: GiftRewardHandle | undefined;
+
+  const grid = document.createElement('div');
+  grid.style.cssText = 'display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-bottom:16px;';
+  for (const offer of REDEEM_OFFERS) {
+    const prop = findProp(offer.itemId);
+    const card = document.createElement('div');
+    card.dataset.offer = offer.itemId;
+    card.style.cssText =
+      'display:flex;flex-direction:column;align-items:center;gap:7px;padding:12px 8px 10px;border-radius:14px;' +
+      'border:1px solid rgba(255,217,138,.22);background:radial-gradient(circle at 50% 24%,rgba(255,217,138,.12),rgba(95,227,161,.04) 62%,rgba(5,10,8,.5));';
+
+    const art = document.createElement('div');
+    art.style.cssText =
+      'position:relative;width:88px;height:88px;border-radius:14px;display:flex;align-items:center;justify-content:center;' +
+      'overflow:hidden;box-sizing:border-box;';
+
+    const name = document.createElement('div');
+    name.style.cssText = 'min-height:18px;font-size:12.5px;font-weight:600;color:#fff8e8;letter-spacing:.04em;';
+
+    const need = document.createElement('div');
+    need.style.cssText = 'font-size:11.5px;line-height:1.55;min-height:36px;';
+
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.style.cssText =
+      'width:100%;padding:8px 6px;border-radius:9px;font:10.5px/1.2 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;' +
+      'letter-spacing:.08em;transition:background .18s,border-color .18s,color .18s;';
+
+    const paint = () => {
+      const redeemed = hasGift(REDEEM_WORK_ID, offer.itemId);
+      const total = offer.requires.length;
+      const collected = offer.requires.filter((id) => hasGiftInAnyWork(id)).length;
+      const ready = collected >= total;
+      card.dataset.state = redeemed ? 'redeemed' : ready ? 'ready' : 'locked';
+
+      art.textContent = '';
+      if (redeemed && prop?.image) {
+        // 兑换后显示道具库里对应的实物图
+        art.style.background =
+          'radial-gradient(circle at 50% 35%,rgba(255,217,138,.18),rgba(95,227,161,.05) 62%,rgba(5,10,8,.55))';
+        art.style.border = '1px solid rgba(255,217,138,.34)';
+        const img = document.createElement('img');
+        img.src = prop.image;
+        img.alt = prop.name;
+        img.style.cssText = 'width:100%;height:100%;object-fit:contain;display:block;';
+        art.appendChild(img);
+      } else {
+        // 兑换前：浅色底上只显示黑色问号
+        art.style.background = 'radial-gradient(circle at 50% 32%,#f7f2e7,#ddd5c4 64%,#b9b09d)';
+        art.style.border = '1px solid rgba(12,12,12,.28)';
+        const q = document.createElement('span');
+        q.textContent = '?';
+        q.style.cssText = 'font:700 48px/1 Georgia,"Times New Roman",serif;color:#0b0b0b;text-shadow:0 1px 0 rgba(255,255,255,.35);';
+        art.appendChild(q);
+      }
+
+      name.textContent = redeemed ? (prop?.name ?? '稀有道具') : '稀有道具';
+      need.textContent = redeemed ? (prop?.obtain ?? prop?.tag ?? '已兑换') : `${offer.needLabel}（${collected}/${total}）`;
+      need.style.color = redeemed ? '#ffd98a' : ready ? '#d8c79a' : '#9fc4b1';
+
+      btn.textContent = redeemed ? '已兑换' : ready ? '兑 换' : '未集齐';
+      btn.disabled = redeemed || !ready;
+      btn.style.cursor = redeemed || !ready ? 'default' : 'pointer';
+      if (redeemed) {
+        btn.style.border = '1px solid rgba(255,217,138,.3)';
+        btn.style.background = 'rgba(255,217,138,.07)';
+        btn.style.color = '#b9a878';
+      } else if (ready) {
+        btn.style.border = '1px solid rgba(255,217,138,.72)';
+        btn.style.background = 'rgba(255,217,138,.18)';
+        btn.style.color = '#fff3d4';
+      } else {
+        btn.style.border = '1px solid rgba(159,196,177,.28)';
+        btn.style.background = 'rgba(159,196,177,.06)';
+        btn.style.color = '#7fa896';
+      }
+    };
+
+    btn.addEventListener('pointerenter', () => {
+      if (card.dataset.state !== 'ready') return;
+      btn.style.background = 'rgba(255,217,138,.3)';
+      btn.style.borderColor = 'rgba(255,217,138,.95)';
+    });
+    btn.addEventListener('pointerleave', () => {
+      if (card.dataset.state !== 'ready') return;
+      btn.style.background = 'rgba(255,217,138,.18)';
+      btn.style.borderColor = 'rgba(255,217,138,.72)';
+    });
+    btn.addEventListener('click', () => {
+      if (card.dataset.state !== 'ready') return;
+      rewardOpen = true;
+      rewardHandle = showGiftReward(offer.itemId, {
+        title: '兑换成功',
+        onClose: () => {
+          rewardOpen = false;
+          rewardHandle = undefined;
+          paint();
+        },
+      });
+      paint();
+    });
+
+    paint();
+    card.append(art, name, need, btn);
+    grid.appendChild(card);
+  }
+
+  const note = document.createElement('p');
+  note.textContent = '集齐条件按「我的背包」中的获得记录统计，兑换后的稀有道具会自动收入背包。';
+  note.style.cssText = 'margin:0 0 18px;color:#8fb8a4;font-size:11.5px;line-height:1.7;';
+
+  const okBtn = document.createElement('button');
+  okBtn.type = 'button';
+  okBtn.textContent = '先逛逛，关闭商店';
+  okBtn.style.cssText =
+    'width:100%;padding:11px 16px;border-radius:10px;border:1px solid rgba(95,227,161,.55);' +
+    'background:rgba(95,227,161,.14);color:#dffbec;font:12px/1.2 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;' +
+    'letter-spacing:.14em;cursor:pointer;transition:background .18s,border-color .18s;';
+  okBtn.addEventListener('pointerenter', () => {
+    okBtn.style.background = 'rgba(95,227,161,.24)';
+    okBtn.style.borderColor = 'rgba(95,227,161,.85)';
+  });
+  okBtn.addEventListener('pointerleave', () => {
+    okBtn.style.background = 'rgba(95,227,161,.14)';
+    okBtn.style.borderColor = 'rgba(95,227,161,.55)';
+  });
+
+  dialog.append(closeBtn, eyebrow, title, desc, grid, note, okBtn);
+  overlay.appendChild(dialog);
+  document.body.appendChild(overlay);
+
+  let closed = false;
+  const onKey = (e: KeyboardEvent) => {
+    if (e.key !== 'Escape' || rewardOpen) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    close(true);
+  };
+  const close = (notify: boolean) => {
+    if (closed) return;
+    closed = true;
+    if (rewardHandle && rewardOpen) {
+      const h = rewardHandle;
+      rewardHandle = undefined;
+      rewardOpen = false;
+      h.dispose();
+    }
+    window.removeEventListener('keydown', onKey, true);
+    overlay.remove();
+    if (notify) onClose();
+  };
+  const handle: RedeemShopHandle = {
+    get open() {
+      return !closed;
+    },
+    close: () => close(true),
+    dispose: () => close(false),
+  };
+
+  closeBtn.addEventListener('click', () => close(true));
+  okBtn.addEventListener('click', () => close(true));
+  overlay.addEventListener('click', (e) => {
+    if (e.target === overlay) close(true);
+  });
+  window.addEventListener('keydown', onKey, true);
+
+  if (!reduced) {
+    overlay.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 200, easing: 'ease-out' });
+    dialog.animate(
+      [
+        { opacity: 0, transform: 'translateY(10px) scale(.94)' },
+        { opacity: 1, transform: 'translateY(0) scale(1)' },
+      ],
+      { duration: 280, easing: 'cubic-bezier(.2,.9,.25,1)' },
+    );
+  }
+  return handle;
+}
+
 const SANTA_RETREAT_LINES = [
-  '为了感谢你刚刚帮我照看圣诞树，我给你留了6个神秘礼物，',
+  '为了感谢你刚刚帮我照看圣诞树，我给你留了2个神秘礼物，',
   '试试看把他们找出来吧！我要去忙点其他事，等会回来找你哦。',
 ];
 // 每帧圣诞老人帽顶锚点（画布 x,y）：退场气泡跟随圣诞老人实时位置（行走/跳上车/坐定）
@@ -1458,7 +2177,7 @@ const SANTA_GIFT_REL_X = 135 - SANTA_AX;
 const SANTA_GIFT_REL_Y = SANTA_AY - 395;
 // 选择主题后的「魔法过渡」：挡板保留禁止操作，脚本强制补雪 5s；紫色先白覆盖后雪下换色，
 // 粉色先让天空雪花 1.5s 渐粉再用 5s 粉雪覆盖（已有雪同步渐粉）；满雪后圣诞老人停在
-// 施法末帧并弹出合并台词，点击气泡才继续后续动画（阶段五关闭时点击后保持定格）
+// 施法末帧并弹出合并台词，点击气泡才继续后续动画（阶段四关闭时点击后保持定格）
 const MAGIC_SNOW_T = 5;
 const MAGIC_PINK_SKY_T = 1.5;
 const MAGIC_FINAL_HOLD_T = 1;
@@ -1526,9 +2245,9 @@ const THROW_GIFT_LAND: Record<number, { y: number; az: number }> = {
   9: { y: 1.484, az: 0.531 },   // 树冠右上
 };
 const TREE_GIFT_R = 0.96;      // 礼盒锚点贴在树冠外形半径的比例（略小于外层包络）
-// 互动礼盒：每次进场随机挑 6 个，但用 3D 表面最远点采样约束，使它们在高
-// 度/方位/正背面尽量均衡分散；同一次进场内固定不变（重进场景重新随机）
-const SANTA_INTERACTIVE_N = 6;
+// 互动礼盒：每轮阶段四随机挑 2 个（3 轮共 6 种互动方式，逐轮从剩余里随机），用 3D 表面最远点采样约束
+// 使它们在高/低、正/背面尽量均衡分散；同一次进场内固定不变（重进场景重新随机落点）
+const SANTA_INTERACTIVE_N = 2;
 // 可点击礼盒的点击阈值：1.5s 内累计 4 次触发掉落打开，前 3 次逐级加大摇晃
 const GIFT_CLICK_WINDOW = 1.5;
 const GIFT_CLICK_NEED = 4;
@@ -1572,7 +2291,34 @@ const GIFT_REWARD_DESC = {
   swing: '向佐~向佑~',
   star: '你挺会藏啊？你个糟圣诞老头子坏得很。',
 } as const;
-// 六个互动礼盒的道具：道具库/艺术字 的六幅单字挂饰图，按互动角色随机分配、每次各出一幅
+
+/* ---------------- 操作引导（测试版文案，待替换为正式文本） ----------------
+   引导卡片时机由 guideStep() 按场景实时状态判定；文案集中在这里，后续给正式文本时只改这里。 */
+type Tree13GuideKey =
+  | 'snow-watch'
+  | 'snow-shed'
+  | 'golf-aim'
+  | 'exit-confirm';
+const TREE13_GUIDES: Record<Tree13GuideKey, GuideContent> = {
+  'snow-watch': {
+    title: '欣赏圣诞树',
+    text: '欣赏圣诞树和积雪圣诞树',
+  },
+  'snow-shed': {
+    title: '甩掉积雪',
+    text: '滑动屏幕将积雪全部甩净',
+  },
+  'golf-aim': {
+    title: '圣诞高尔夫',
+    text: '按住并左右拖动旋转圣诞树，松手把礼物甩出去，转得越快飞得越远。',
+  },
+  'exit-confirm': {
+    title: '完成流程',
+    text: '选「否」可以留在最终场景继续欣赏圣诞树，选「是」返回画廊。',
+  },
+};
+// 道具库/艺术字 的六幅单字艺术字：全部注册为礼物配置（兑换商店仍展示整套六幅字），
+// 但阶段四互动礼盒绑定见 ROLE_ART —— 其中「闫」已被替换，当前不参与任何互动礼盒奖励
 const ART_GIFTS = [
   { id: 'art-zhou', name: '周', tag: '冰雪艺术字', image: artZhouUrl },
   { id: 'art-ting', name: '婷', tag: '圣诞艺术字', image: artTingUrl },
@@ -1584,6 +2330,137 @@ const ART_GIFTS = [
 const ART_GIFT_IDS = ART_GIFTS.map((a) => a.id);
 for (const a of ART_GIFTS) {
   GIFT_ITEMS[a.id] = { id: a.id, name: a.name, desc: `${a.tag} · ${a.name}`, tag: a.tag, image: a.image };
+}
+// 阶段四互动礼盒的圣诞徽章奖励（道具库/艺术字 的徽章图，与背包道具共用同一道具 id）
+const BADGE_GIFTS = [
+  { id: 'badge-sheng', name: '圣', tag: '圣诞徽章', image: badgeShengUrl },
+  { id: 'badge-le', name: '乐', tag: '圣诞徽章', image: badgeLeUrl },
+];
+for (const b of BADGE_GIFTS) {
+  GIFT_ITEMS[b.id] = { id: b.id, name: b.name, desc: `${b.tag} · ${b.name}`, tag: b.tag, image: b.image };
+}
+// 互动方式 → 道具：写死固定，重进场景/刷新/重玩都不变；每次进场只随机「哪种互动方式落在哪只礼盒」。
+// 左右反复摇晃 → 周，快转甩落 → 婷，点击礼盒 → 怡，积雪压落 → 文，上下反复摇晃 → 涛，
+// 隐藏星冠礼盒 → 圣诞徽章「圣」（原「闫」被替换，由高尔夫第 2 关奖励发放）
+const ROLE_ART = {
+  clickable: 'art-zhou',
+  speed: 'art-ting',
+  swing: 'art-yi',
+  snow: 'art-wen',
+  vertical: 'art-tao',
+  star: 'badge-sheng',
+} as const;
+
+type Phase4GiftRole = keyof typeof ROLE_ART;
+const PHASE4_ALL_ROLES: readonly Phase4GiftRole[] = [
+  'clickable',
+  'speed',
+  'swing',
+  'snow',
+  'vertical',
+  'star',
+];
+const PHASE4_ROUND_COUNT = 3;
+const PHASE4_PAIR_SIZE = 2;
+const PHASE4_ROUND_KEY = 'gifts-for-Ting:tree13-phase4';
+
+interface Phase4RoundState {
+  v: 1;
+  /** 当前轮次（0~2）：每完整通关一次推进一轮；第 3 轮通关后重新洗牌开始新一轮循环 */
+  round: number;
+  /** 3 轮各自的 2 个互动方式（6 种方式各出现一次，乱序分组） */
+  plan: Phase4GiftRole[][];
+}
+
+function shuffledPhase4Plan(): Phase4GiftRole[][] {
+  const pool = [...PHASE4_ALL_ROLES];
+  for (let i = pool.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [pool[i], pool[j]] = [pool[j], pool[i]];
+  }
+  const pairs: Phase4GiftRole[][] = [];
+  for (let r = 0; r < PHASE4_ROUND_COUNT; r++) {
+    pairs.push(pool.slice(r * PHASE4_PAIR_SIZE, (r + 1) * PHASE4_PAIR_SIZE));
+  }
+  // 4 枚圣诞徽章最迟需在两轮内集齐：星冠礼盒的「圣」必须出现在前两轮，不能落在第三轮
+  const last = pairs[PHASE4_ROUND_COUNT - 1];
+  const starAt = last.indexOf('star');
+  if (starAt >= 0) {
+    const target = pairs[Math.random() < 0.5 ? 0 : 1];
+    const swapAt = Math.floor(Math.random() * PHASE4_PAIR_SIZE);
+    [last[starAt], target[swapAt]] = [target[swapAt], last[starAt]];
+  }
+  return pairs;
+}
+
+function validPhase4Plan(plan: unknown): plan is Phase4GiftRole[][] {
+  if (!Array.isArray(plan) || plan.length !== PHASE4_ROUND_COUNT) return false;
+  const seen = new Set<string>();
+  for (const pair of plan) {
+    if (!Array.isArray(pair) || pair.length !== PHASE4_PAIR_SIZE) return false;
+    for (const role of pair) {
+      if (
+        typeof role !== 'string' ||
+        !PHASE4_ALL_ROLES.includes(role as Phase4GiftRole) ||
+        seen.has(role)
+      ) {
+        return false;
+      }
+      seen.add(role);
+    }
+  }
+  // 旧数据或损坏数据若把「圣」放在第三轮，视为无效重新生成
+  return !plan[PHASE4_ROUND_COUNT - 1].includes('star');
+}
+
+function loadPhase4State(): Phase4RoundState {
+  try {
+    const raw = localStorage.getItem(PHASE4_ROUND_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as { v?: unknown; round?: unknown; plan?: unknown };
+      const round = Math.floor(Number(parsed.round));
+      if (
+        parsed.v === 1 &&
+        Number.isFinite(round) &&
+        round >= 0 &&
+        round < PHASE4_ROUND_COUNT &&
+        validPhase4Plan(parsed.plan)
+      ) {
+        return { v: 1, round, plan: parsed.plan };
+      }
+    }
+  } catch {
+    /* 隐私模式或损坏的数据当没有进度 */
+  }
+  const fresh: Phase4RoundState = { v: 1, round: 0, plan: shuffledPhase4Plan() };
+  savePhase4State(fresh);
+  return fresh;
+}
+
+function savePhase4State(state: Phase4RoundState): void {
+  try {
+    localStorage.setItem(PHASE4_ROUND_KEY, JSON.stringify(state));
+  } catch {
+    /* 隐私模式忽略 */
+  }
+}
+
+/** 当前轮次阶段四提供的 2 个互动方式（顺序随机） */
+function currentPhase4Roles(): Phase4GiftRole[] {
+  const state = loadPhase4State();
+  return [...state.plan[state.round]];
+}
+
+/** 完整通关一次后推进到下一轮；第 3 轮通关后重新洗牌 3 轮分组并回到第 1 轮 */
+function advancePhase4Round(): void {
+  const state = loadPhase4State();
+  if (state.round + 1 < PHASE4_ROUND_COUNT) {
+    state.round += 1;
+  } else {
+    state.round = 0;
+    state.plan = shuffledPhase4Plan();
+  }
+  savePhase4State(state);
 }
 
 interface ThrowGiftDef {
@@ -1757,27 +2634,21 @@ function pickInteractiveKeys(defs: ThrowGiftDef[]): Set<number> {
   return keys;
 }
 
-function pickGiftRoles(keys: Set<number>): {
-  clickable: number;
-  speed: number;
-  swing: number;
-  snow: number;
-  vertical: number;
-  star: number;
-} {
+function pickGiftRoles(
+  keys: Set<number>,
+  roles: readonly Phase4GiftRole[],
+): Partial<Record<Phase4GiftRole, number>> {
   const arr = [...keys];
   for (let i = arr.length - 1; i > 0; i--) {
     const j = Math.floor(Math.random() * (i + 1));
     [arr[i], arr[j]] = [arr[j], arr[i]];
   }
-  return {
-    clickable: arr[0] ?? 0,
-    speed: arr[1] ?? 0,
-    swing: arr[2] ?? 0,
-    snow: arr[3] ?? 0,
-    vertical: arr[4] ?? 0,
-    star: arr[5] ?? 0,
-  };
+  // 本轮 2 种互动方式随机落到 2 只礼盒上；具体道具由互动方式按 ROLE_ART 固定绑定
+  const out: Partial<Record<Phase4GiftRole, number>> = {};
+  roles.forEach((role, i) => {
+    if (arr[i] !== undefined) out[role] = arr[i];
+  });
+  return out;
 }
 
 const RAYS_RADIUS = 128;
@@ -2024,6 +2895,110 @@ function buildSacklessGeometries(
   });
 }
 
+// 退场动画去袋掩码：santa-retreat-points-tree8.bin 里礼物口袋（0–0.55s 源帧自带棕袋、1.0–1.6s 由
+// gen_retreat_points.py 合成到圣诞老人身后的淡出袋影）的逐行像素区间 [y,x0,x1]（画布坐标、闭区间），
+// 取 0.55s 口袋轮廓外扩 1px 并补上袋底左侧的地面小碎影。阶段四退场仍显示口袋；只有阶段七收尾复用
+// 退场动画时按此掩码把口袋粒子滤掉（不改 bin）
+const SANTA_RETREAT_SACK_Y0 = 472;
+const SANTA_RETREAT_SACK_RUNS: ReadonlyArray<readonly [number, number, number]> = [
+  [472,113,119], [473,109,125], [474,106,129], [475,103,129], [476,103,129], [477,103,130], [478,101,130],
+  [479,101,131], [480,100,134], [481,100,134], [482,100,135], [483,100,136], [484,100,136], [485,100,145],
+  [486,101,145], [487,102,145], [488,103,145], [489,104,145], [490,105,145], [491,106,145], [492,106,150],
+  [493,107,150], [494,108,150], [495,109,150], [496,110,150], [497,110,150], [498,111,150], [499,111,148],
+  [500,111,148], [501,111,148], [502,111,148], [503,112,148], [504,112,148], [505,112,148], [506,112,148],
+  [507,112,148], [508,112,148], [509,112,147], [510,112,147], [511,112,147], [512,112,147], [513,112,147],
+  [514,112,147], [515,112,147], [516,112,147], [517,112,148], [518,109,153], [519,109,158], [520,109,158],
+  [521,108,158], [522,106,158], [523,104,158], [524,103,158], [525,101,158], [526,99,158], [527,98,158],
+  [528,97,158], [529,96,158], [530,95,158], [531,94,158], [532,94,158], [533,94,158], [534,93,159],
+  [535,93,159], [536,91,159], [537,91,159], [538,91,159], [539,90,159], [540,90,159], [541,90,159],
+  [542,90,159], [543,89,159], [543,169,179], [544,89,159], [544,168,179], [545,89,159], [545,166,180],
+  [546,89,159], [546,165,182], [547,89,184], [548,86,187], [549,86,189], [550,86,191], [551,85,191],
+  [552,82,191], [553,81,191], [554,81,191], [555,81,191], [556,79,191], [557,79,191], [558,79,192],
+  [559,78,192], [560,78,192], [561,77,193], [562,76,193], [563,75,193], [564,73,193], [565,73,194],
+  [566,72,194], [567,71,195], [568,71,196], [569,71,196], [570,71,196], [571,71,196], [572,71,197],
+  [573,71,197], [574,71,198], [575,70,199], [576,70,199], [577,70,199], [578,70,200], [579,70,200],
+  [580,70,200], [581,70,200], [582,70,200], [583,70,200], [584,70,200], [585,70,200], [586,70,199],
+  [587,70,199], [588,70,199], [589,70,199], [590,70,199], [591,70,199], [592,70,199], [593,70,199],
+  [594,70,199], [595,70,199], [596,70,200], [597,70,201], [598,70,201], [599,70,201], [600,71,201],
+  [601,71,201], [602,72,201], [603,72,201], [604,73,201], [605,74,201], [606,74,201], [607,75,200],
+  [608,76,198], [609,78,197], [610,79,196], [611,80,195], [612,80,195], [613,81,195], [614,70,194],
+  [615,70,194], [616,70,194], [617,70,193], [618,70,193], [619,70,193], [620,70,90], [620,93,189],
+  [621,70,90], [621,96,189], [622,70,90], [622,97,189], [623,70,90], [623,100,142], [623,157,188],
+  [624,70,90], [624,103,124], [624,174,183], [625,70,90], [626,70,90], [627,70,90], [628,70,90],
+];
+const SANTA_RETREAT_SACK_ROWS: ReadonlyArray<ReadonlyArray<readonly [number, number]>> = (() => {
+  const rows: Array<Array<[number, number]>> = [];
+  for (const [y, x0, x1] of SANTA_RETREAT_SACK_RUNS) {
+    (rows[y - SANTA_RETREAT_SACK_Y0] ??= []).push([x0, x1]);
+  }
+  return rows;
+})();
+
+/** 画布坐标 (px, py) 是否落在退场动画的礼物口袋里（含外扩 1px 描边与袋底碎影） */
+function santaRetreatSackAt(px: number, py: number): boolean {
+  const iy = Math.floor(py) - SANTA_RETREAT_SACK_Y0;
+  const rows = SANTA_RETREAT_SACK_ROWS;
+  if (iy < 0 || iy >= rows.length) return false;
+  const runs = rows[iy];
+  if (!runs) return false;
+  const ix = Math.floor(px);
+  for (const r of runs) if (ix >= r[0] && ix <= r[1]) return true;
+  return false;
+}
+
+/** 悬挂礼盒点阵（插入自 tree10）：红色盒面 + 金色十字缎带 + 顶部蝴蝶结 */
+function buildGift(n: number): THREE.BufferGeometry {
+  const pos = new Float32Array(n * 3);
+  const col = new Float32Array(n * 3);
+  const siz = new Float32Array(n);
+  const hw = 0.17;
+  const hh = 0.145;
+  const hd = 0.17;
+  const red = new THREE.Color('#ff4f66');
+  const redDim = new THREE.Color('#b52a40');
+  const gold = new THREE.Color('#ffd27a');
+  const c = new THREE.Color();
+  for (let i = 0; i < n; i++) {
+    let x = 0;
+    let y = 0;
+    let z = 0;
+    if (i % 9 === 0) {
+      const side = rnd() < 0.5 ? -1 : 1;
+      const a = rnd() * Math.PI * 2;
+      x = side * (0.045 + Math.cos(a) * 0.05);
+      y = hh + 0.035 + Math.sin(a) * 0.035;
+      z = Math.sin(a) * 0.02;
+      c.copy(gold);
+    } else {
+      const face = Math.floor(rnd() * 6);
+      const u = range(-1, 1);
+      const v = range(-1, 1);
+      if (face === 0) { x = hw; y = v * hh; z = u * hd; }
+      else if (face === 1) { x = -hw; y = v * hh; z = u * hd; }
+      else if (face === 2) { x = u * hw; y = hh; z = v * hd; }
+      else if (face === 3) { x = u * hw; y = -hh; z = v * hd; }
+      else if (face === 4) { x = u * hw; y = v * hh; z = hd; }
+      else { x = u * hw; y = v * hh; z = -hd; }
+      const ribbon = Math.abs(x) < 0.042 || Math.abs(z) < 0.042;
+      if (ribbon) c.copy(gold);
+      else c.copy(red).lerp(redDim, rnd() * 0.55);
+    }
+    pos[i * 3] = x;
+    pos[i * 3 + 1] = y;
+    pos[i * 3 + 2] = z;
+    col[i * 3] = c.r;
+    col[i * 3 + 1] = c.g;
+    col[i * 3 + 2] = c.b;
+    siz[i] = range(0.022, 0.04);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('aColor', new THREE.Float32BufferAttribute(col, 3));
+  g.setAttribute('aSize', new THREE.Float32BufferAttribute(siz, 1));
+  g.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0, 0), 1);
+  return g;
+}
+
 /* ---------------- 实例 ---------------- */
 class TreeInstance implements SceneInstance {
   scene = new THREE.Scene();
@@ -2053,6 +3028,14 @@ class TreeInstance implements SceneInstance {
   private uBulbBoost = { value: 2 };
   private starMat!: THREE.ShaderMaterial;
   private thumb = false;
+  /** 调参面板「礼盒显示」：关闭后圣诞树上不显示任何礼盒（互动礼盒 / 装饰礼盒 / 小游戏悬挂礼盒） */
+  private giftsVisible = treeGiftVisible;
+  private giftTogglePaints: Array<() => void> = [];
+  /** 纯享模式入场：跳过全部剧情互动，直接进入阶段八终态（不弹完成确认框，等同默认选「否」留下） */
+  private pureMode = false;
+  private pureFinalDone = false;
+  /** 纯享会话中正处于规则介绍对话（尚未真正开始小游戏） */
+  private pureTalkActive = false;
   private starCondT = 0;
   private starCond = 0;
   private starCondDone = false;
@@ -2074,7 +3057,7 @@ class TreeInstance implements SceneInstance {
   private starNdcR = 0.08;
   private introOn = false;
   // 构造时从 phaseState 拍下的快照：面板改的是 phaseState，本实例只认快照，重进才生效
-  private ph = { ceremony: true, snow: true, arrive: true, talk: true, throwGifts: true, retreat: true };
+  private ph: Tree8PhaseState = { intro: true, arrive: true, talk: true, gifts: true, return: true, game: true, ending: true, exit: true };
   private introT = 0;
   private spinGate = 1;
   private spotLocal = new THREE.Vector3();
@@ -2139,10 +3122,23 @@ class TreeInstance implements SceneInstance {
   private santaReady = false;
   private santaFailed = false;
   private santaPending = false;
-  // 阶段一/二关闭且三/四/五至少一项开启时，资产就绪后自动开始整段流程
-  private autoEntry = false;
-  private autoLaunched = false;
+  // 阶段二关闭、后续仍有阶段开启：阶段一完成后跳过出场动画，直接以落地站定帧进入阶段三
+  private skipArrivalEntry = false;
+  private skipEntryStarted = false;
+  // 阶段四的圣诞老人退场已完成（退场播完 / 减少动态直接收起）
+  private retreatFinished = false;
+  // 阶段四已交接（6 礼盒全部获得、圣诞老人已离场）→ 进入阶段五（返场）或跳过阶段五
+  private giftsPhaseFinished = false;
+  // 阶段四离场态已生效：圣诞老人/雪橇/驯鹿旧动画层全部收起（返场或阶段七收尾画面会重新置回 false）
+  private santaDeparted = false;
+  // 阶段七等待退场数据（retreatData）就绪后再进入
+  private endingPending = false;
+  // 小游戏接管或阶段四跳过 / 阶段七收尾后，树上礼盒不再随抛礼层逐帧显示
+  private treeGiftsHidden = false;
+  // 阶段七进入收尾时把退场层点集里的礼物口袋滤掉（一次性；阶段四退场不受影响）
+  private retreatSackStripped = false;
   private throwFailed = false;
+  private gameFailed = false;
   private santaGroup?: THREE.Group;
   private santaMat?: THREE.ShaderMaterial;
   private santaPts?: THREE.Points[];
@@ -2186,13 +3182,13 @@ class TreeInstance implements SceneInstance {
   private throwPts?: THREE.Points[];
   private throwMat?: THREE.ShaderMaterial;
   // 施法段（2-2）：castState 控制施法层显示——'cast' 施法阶段（第一部分直播旧层，
-  // 之后由施法层拉伸铺满积雪时长）；'stay' 阶段五关闭停在末帧；'fade' 交棒第三部分交叉淡出
+  // 之后由施法层拉伸铺满积雪时长）；'stay' 阶段四关闭停在末帧；'fade' 交棒第三部分交叉淡出
   private castData?: SantaFrameData[];
   private castPts?: THREE.Points[];
   private castMat?: THREE.ShaderMaterial;
   private castState: 'none' | 'cast' | 'stay' | 'fade' = 'none';
   private castFadeT = 0;
-  // 阶段六退场段：抛礼物末帧后接管圣诞老人层；retreatT<0 表示未开始，
+  // 阶段四退场段：抛礼物末帧后接管圣诞老人层；retreatT<0 表示未开始，
   // retreatPaused=true 表示停在 0.55s 关键帧等用户点完两句气泡
   private retreatData?: SantaFrameData[];
   private retreatPts?: THREE.Points[];
@@ -2225,7 +3221,7 @@ class TreeInstance implements SceneInstance {
   private returnPool = 1;
   private santaReturned = false;
   private returnBubbleOn = false;
-  private returnBubbleT = 0;
+  private returnLine = 0;
   private returnHoldT = 0;
   // 返场追加动画层（santa-game-points.bin）：挂 santaGroup 同锚点/缩放，气泡淡出完立刻接管返场层；
   // gameT<0 表示未开始，播完停在末帧随 breathe 呼吸停驻
@@ -2234,6 +3230,130 @@ class TreeInstance implements SceneInstance {
   private gameMat?: THREE.ShaderMaterial;
   private gameT = -1;
   private gameFadeT = 1;
+  private gameTalkStage: 'none' | 'redeem' | 'select' | 'rules' | 'done' = 'none';
+  private gameDialog?: SantaTalkBubbleHandle;
+  private redeemShop?: RedeemShopHandle;
+  // 阶段七通关收尾：游戏前站姿对话 → 兑换商店（可选）→ 道别 → 复用阶段四退场/转身/起飞动画离开
+  private ending = false;
+  private endingLeave = false;
+  private endingLeaveT = 0;
+  // 阶段八 · 流程完成提示：阶段七彻底结束（或阶段七跳过）后触发一次
+  private exitPhaseDone = false;
+  private exitDialog?: HTMLDivElement;
+  private accelBubble?: SantaFarewellHandle;
+  private accelT = -1;
+  private accelCue = false;
+
+  // ---- 插入自 tree10 的「保护礼盒」小游戏状态 ----
+  private gameOn = false;
+  private levelIdx = 0;
+  private levelCleared = readLevelCleared();
+  // 本次进入场景每关只发一次礼盒：真正发出时置位，失败重试/胜利后重玩都不清；
+  // 重进场景会新建实例，重新从 false 开始
+  private rewardGiven: boolean[] = LEVELS.map(() => false);
+  // 本次进入场景每关是否已胜利过：胜利即置位；已胜利后再重玩/重试若失败，
+  // 失败结算框仍可「进入下一关」或「不玩了」，不被卡在本关
+  private levelWonOnce: boolean[] = LEVELS.map(() => false);
+  private gp: GameParams = levelParams(0);
+  private phase: 'intro' | 'grace' | 'playing' | 'flying' | 'won' | 'lost' = 'grace';
+  private netSpeed = this.gp.base;
+  private gaugeSpeed = 0;
+  private gaugeSpeedMid = 0;
+  private runT = 0;
+  private spoolT = 0;
+  private surviveT = 0;
+  private dangerT = 0;
+  private dragHist: Array<{ dt: number; w: number }> = [];
+  // ---- 圣诞高尔夫模式状态（gameMode='golf' 时启用，保护礼盒字段保持闲置） ----
+  private gameMode: 'protect' | 'golf' = 'protect';
+  /** 两个小游戏都通关后阶段六由玩家对话自由选择的小游戏（本次进场有效） */
+  private gamePick: 'protect' | 'golf' | null = null;
+  /** 进入阶段七时本次小游戏是否为圣诞高尔夫（resetGolfForEnding 会把 gameMode 归回 protect，需先记下） */
+  private endingWasGolf = false;
+  private golfCfg: GolfConfig = { ...GOLF_DEFAULT };
+  private golfTarget = 15;
+  private golfTol = 5;
+  private golfActual = 0;
+  private golfHist: Array<{ dt: number; w: number }> = [];
+  private golfFlyT = 0;
+  private golfFlyDur = 1;
+  private golfFlyArc = 1.6;
+  private golfFlyFrom = new THREE.Vector3();
+  private golfFlyToX = 0;
+  private golfResultT = 0;
+  private golfResultShown = false;
+  private golfWon = false;
+  private golfCamW = 0;
+  /** 赛道当前长度（米，5 的倍数，≥30）；击球距离不设上限，超远球靠延长赛道+镜头跟随保持落点可见 */
+  private golfRange = GOLF_MIN_RANGE;
+  /** 镜头沿击球道方向的当前中心（世界 X）与目标中心：只平移不缩放 */
+  private golfPanX = GOLF_BASE_CENTER_X;
+  private golfPanGoal = GOLF_BASE_CENTER_X;
+  /** 本杆飞行开始时的取景中心（瞄准阶段停稳的位置）：飞行中镜头不左于它，也不提前飞向落点 */
+  private golfFlyPanMin = GOLF_BASE_CENTER_X;
+  private golfLane?: THREE.Mesh;
+  private golfTickMat?: THREE.MeshBasicMaterial;
+  private golfTickPool: THREE.Mesh[] = [];
+  private golfQuadGeo?: THREE.PlaneGeometry;
+  private lookAtBase = new THREE.Vector3(0, 0.12, 0);
+  private golfTmpPos = new THREE.Vector3();
+  private golfTmpQuat = new THREE.Quaternion();
+  private golfTmpScale = new THREE.Vector3();
+  private golfProj = new THREE.Vector3();
+  private golfGroup?: THREE.Group;
+  private golfZone?: THREE.Mesh;
+  private golfZoneCore?: THREE.Mesh;
+  private golfMark?: THREE.Mesh;
+  private golfLabelLayer?: HTMLDivElement;
+  private golfLabelEls: HTMLDivElement[] = [];
+  private golfHud?: HTMLDivElement;
+  private golfHudTitle?: HTMLDivElement;
+  private golfHudTarget?: HTMLDivElement;
+  private golfHudRange?: HTMLDivElement;
+  private golfHudState?: HTMLDivElement;
+  private golfBubble?: SantaFarewellHandle;
+  private golfBubbleT = -1;
+  private giftSwingT = 0;
+  private giftTilt = GIFT_TILT_REST;
+  private dropT = -1;
+  private dropVel = new THREE.Vector3();
+  private giftAnchor = new THREE.Group();
+  private giftSwing = new THREE.Group();
+  private giftAxis = new THREE.Vector3(-Math.sin(0.75), 0, Math.cos(0.75));
+  private giftPts!: THREE.Points;
+  private giftMat!: THREE.ShaderMaterial;
+  private giftFade = { value: 1 };
+  private giftGlow = { value: 1 };
+  private giftLine!: THREE.Line;
+  private hud?: HTMLDivElement;
+  private hudGaugeSafe?: HTMLDivElement;
+  private hudGaugeMark?: HTMLDivElement;
+  private hudDanger?: HTMLDivElement;
+  private hudDangerFill?: HTMLDivElement;
+  private hudTime?: HTMLSpanElement;
+  private hudState?: HTMLDivElement;
+  private startCount?: HTMLDivElement;
+  private winBanner?: HTMLDivElement;
+  private winBannerTimer = 0;
+  private gameRewardHandle?: GiftRewardHandle;
+  private overlay?: HTMLDivElement;
+  private overlayTitle?: HTMLDivElement;
+  private overlaySub?: HTMLDivElement;
+  private overlayBtn?: HTMLButtonElement;
+  private overlayRetry?: HTMLButtonElement;
+  private overlayAction: () => void = () => this.restartGame();
+  private overlayRetryAction: (() => void) | null = null;
+  private gamePanel?: HTMLDivElement;
+  /** 当前小游戏调参面板构建时对应的游戏模式（纯享会话切换两个小游戏时据此重建面板） */
+  private gamePanelMode: 'protect' | 'golf' | null = null;
+  private gamePanelTitle?: HTMLDivElement;
+  private gamePanelTip?: HTMLDivElement;
+  private gamePanelRead?: HTMLDivElement;
+  private gamePanelSliders: Array<() => void> = [];
+  /** 获得「圣诞唱片」后解锁的场景 BGM：右上角旋转音乐标志 + 循环播放 */
+  private bgm?: SceneBgmHandle;
+  /** 场景内左上角操作引导（进入场景先询问是否开启） */
+  private guide?: SceneGuide;
   private throwGiftArts?: Map<number, Array<{
     frame: number;
     id: number;
@@ -2242,18 +3362,19 @@ class TreeInstance implements SceneInstance {
     geo: THREE.BufferGeometry;
   }>>;
   private throwGifts?: ThrowGiftInst[];
-  // 每次进场随机（均衡分散）的互动礼盒 key 集合，整个实例生命周期固定
+  // 当前轮次（3 轮循环）阶段四提供的 2 种互动方式，构造时从持久化分组中读取，整个实例生命周期固定
+  private phase4Roles: readonly Phase4GiftRole[] = currentPhase4Roles();
+  // 每次进场随机（均衡分散）的互动礼盒 key 集合，个数 = 本轮互动方式数（2），整个实例生命周期固定
   private interactiveKeys = pickInteractiveKeys(THROW_GIFT_DEFS);
-  // 6 只互动礼盒里随机挑五只挂树：可点击触发（外观完全一致，靠尝试）、快转摔落、
-  // 左右反复甩落、积雪压落、上下反复摇晃摔落；五者互不重复；预演重放时重抽。
-  // 剩下一只作为「最后一个可交互礼盒」藏进凝实五角星，点击炸星时掉出
+  // 本轮 2 只互动礼盒与 2 种互动方式随机配对：可点击触发（外观完全一致，靠尝试）、快转摔落、
+  // 左右反复甩落、积雪压落、上下反复摇晃摔落、隐藏星冠礼盒（点星冠炸开掉出）；预演重放时重抽配对。
   private clickableKey = 0;
   private speedDropKey = 0;
   private swingDropKey = 0;
   private snowDropKey = 0;
   private verticalDropKey = 0;
   private starGiftKey = 0;
-  // 互动礼盒 key → 艺术字道具 id，重抽互动角色时一起洗牌分配
+  // 互动礼盒 key → 道具 id（艺术字 / 圣诞徽章）；重抽配对时按 ROLE_ART 固定绑定，只换落点不换道具
   private giftArtByKey = new Map<number, string>();
   private snowGiftArmed = false;
   private snowGiftLoad = 0;
@@ -2313,21 +3434,27 @@ class TreeInstance implements SceneInstance {
     const s = q.particleScale;
     const thumb = q.name === 'thumb';
     this.thumb = thumb;
+    // 纯享模式标记只在详情实例创建时取走（缩略图不消费）
+    this.pureMode = !thumb && takePureModeEntry();
     // 卡片是横向窗口，树按高度构图会偏小，缩略图拉近一点让它占满画面
     this.frame = thumb ? 0.94 : 1;
     // 缩略图和「减少动效」不放出场仪式，直接是稳定态；阶段一关闭时同样直接进稳定态
     this.ph = {
-      ceremony: phaseState.ceremony,
-      snow: phaseState.snow,
+      intro: phaseState.intro,
       arrive: phaseState.arrive,
       talk: phaseState.talk,
-      throwGifts: phaseState.throwGifts,
-      retreat: phaseState.retreat,
+      gifts: phaseState.gifts,
+      return: phaseState.return,
+      game: phaseState.game,
+      ending: phaseState.ending,
+      exit: phaseState.exit,
     };
-    this.introOn = !thumb && !reducedMotion && this.ph.ceremony;
-    // 阶段一/二关闭且三/四/五至少一项开启：资产就绪后自动依次播放（出场→对话→抛礼物），不再直达终态
-    this.autoEntry =
-      !thumb && !this.ph.ceremony && !this.ph.snow && (this.ph.arrive || this.ph.talk || this.ph.throwGifts);
+    this.introOn = !thumb && !reducedMotion && this.ph.intro && !this.pureMode;
+    // 阶段二关闭但阶段三及之后仍有开启：等阶段一完成后跳过出场动画，直接以落地站定帧进入阶段三
+    // 纯享模式不走任何入场/剧情流程，直接等资产就绪后进入终态
+    this.skipArrivalEntry =
+      !thumb && !this.pureMode && !this.ph.arrive &&
+      (this.ph.talk || this.ph.gifts || this.ph.return || this.ph.game || this.ph.ending || this.ph.exit);
     // 缩略图只有几百像素宽，粒子星辉在那里要加亮一档、放大一点才读得出五角星
     this.starBoost = thumb ? 2.8 : 1.75;
     if (this.introOn) {
@@ -2344,15 +3471,13 @@ class TreeInstance implements SceneInstance {
       this.spinGate = 0;
     } else if (!thumb) {
       // 跳过仪式的稳定态：uniform 默认值全是终值，只差星体点亮和积雪开闸
-      // （树已点亮、雪从 0 开始按阶段二开关积累、自转直接可用）
+      // （树已点亮、雪从 0 开始按阶段一开关积累、自转直接可用）
       this.uIgnite.value = 1;
       this.snowOn = true;
       this.snowGateT = 0;
     }
-    if (!this.ph.snow && !this.autoEntry) {
-      // 阶段二跳过且不自动进入阶段三流程：树直接以满雪状态出现；
-      // 快转仍可甩落积雪（后期按积雪节奏回补），snowMaxHit 直接置位让阶段三彩蛋甩净即触发。
-      // 自动阶段三流程则保持无雪开场，直到用户完成主题选择、圣诞老人施法才开始积雪
+    if (!this.ph.intro || this.pureMode) {
+      // 阶段一（点亮到满雪）跳过 / 纯享模式终态：不播仪式与逐渐积雪，亮树 + 满雪直接成立
       this.uSnow.value = 1;
       this.snowMaxHit = true;
     }
@@ -2527,6 +3652,64 @@ class TreeInstance implements SceneInstance {
     flash.renderOrder = 5000;
     this.owned.push(flashGeo, flashMat);
     this.scene.add(flash);
+
+    /* 悬挂礼盒（插入自 tree10）：小游戏开始前隐藏，挂在树冠侧枝上，靠转速离心甩平，超速太久就飞出去 */
+    const anchorAng = 0.75;
+    const anchorU = 0.55;
+    const anchorR = surfaceRadius(anchorU) * 0.97;
+    this.giftAnchor.position.set(
+      Math.cos(anchorAng) * anchorR,
+      yFromU(anchorU) - 0.04,
+      Math.sin(anchorAng) * anchorR,
+    );
+    this.giftAnchor.visible = false;
+    this.spin.add(this.giftAnchor);
+    this.giftAnchor.add(this.giftSwing);
+    const giftLineGeo = new THREE.BufferGeometry().setFromPoints([
+      new THREE.Vector3(0, 0, 0),
+      new THREE.Vector3(0, -0.8, 0),
+    ]);
+    const giftLineMat = new THREE.LineBasicMaterial({ color: 0xbfd2e6, transparent: true, opacity: 0.42 });
+    this.giftLine = new THREE.Line(giftLineGeo, giftLineMat);
+    this.owned.push(giftLineGeo, giftLineMat);
+    this.giftSwing.add(this.giftLine);
+    this.giftMat = new THREE.ShaderMaterial({
+      uniforms: { uProj: this.uProj, uGlow: this.giftGlow, uFade: this.giftFade },
+      vertexShader: /* glsl */ `
+        attribute vec3 aColor;
+        attribute float aSize;
+        uniform float uProj;
+        uniform float uGlow;
+        varying vec3 vCol;
+        void main() {
+          vec4 mv = modelViewMatrix * vec4(position, 1.0);
+          gl_PointSize = min(aSize * uProj / max(-mv.z, 0.3), 40.0);
+          gl_Position = projectionMatrix * mv;
+          vCol = aColor * uGlow;
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        precision highp float;
+        uniform float uFade;
+        varying vec3 vCol;
+        void main() {
+          vec2 d = gl_PointCoord - 0.5;
+          float r = dot(d, d);
+          if (r > 0.25) discard;
+          float a = pow(1.0 - r * 4.0, 1.6) * uFade;
+          gl_FragColor = vec4(vCol * a, a);
+        }
+      `,
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    const giftGeo = buildGift(thumb ? 260 : 820);
+    this.giftPts = new THREE.Points(giftGeo, this.giftMat);
+    this.giftPts.position.set(0, -0.98, 0);
+    this.giftPts.frustumCulled = false;
+    this.giftSwing.add(this.giftPts);
+    this.owned.push(giftGeo, this.giftMat);
 
     add(buildDrift(Math.max(120, Math.round(1100 * s))), spark(1, 1, { value: 1 }, true), this.scene);
     add(buildBokeh(thumb ? 80 : 240), spark(1, 2, { value: 1 }, true), this.scene);
@@ -2741,17 +3924,136 @@ class TreeInstance implements SceneInstance {
     this.owned.push(bgGeo, bgMat);
     this.scene.add(bg);
 
-    // 详情页（非缩略图）挂一个调参面板，缩略图不建；帧数据也只在详情页后台预取
+    // 详情页（非缩略图）：调参面板只在纯享模式构建（普通流程不显示任何调参面板）；缩略图不建；
+    // 帧数据也只在详情页后台预取
     if (!thumb) {
-      this.buildPanel();
+      if (this.pureMode) this.buildPanel();
       this.loadSanta();
+      this.bgm = mountChristmasBgm();
+      // 是否开启引导已在进入场景前弹窗选过，这里取走选择结果（纯享模式始终不开启引导）
+      const guideEntryChoice = takeGuideEntryChoice();
+      this.guide = new SceneGuide(this.pureMode ? false : (guideEntryChoice ?? false));
       window.addEventListener('pointerdown', this.onGiftPointerDown);
       window.addEventListener('pointerup', this.onGiftPointerUp);
       window.addEventListener('pointercancel', this.onGiftPointerCancel);
     }
   }
 
-  /** 详情页右下角的调参面板：积雪/甩雪参数实时可改，dispose 时移除 */
+  /** 调参面板公共设置：清除全部已获得道具（连点两次确认防误触）。
+   *  清空本机背包记录，并把本实例小游戏各关的发奖标记复位——清除后再赢一次可重新获得徽章；
+   *  原调参面板与小游戏调参面板共用（任意时刻都能清）。 */
+  private appendClearGiftsButton(
+    content: HTMLElement,
+    showTip: (rowEl: HTMLElement, text: string) => void,
+    hideTip: () => void,
+  ): void {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.dataset.role = 'clear-gifts';
+    btn.textContent = '清除已获得道具';
+    const baseBorder = 'rgba(255,170,120,.38)';
+    const baseColor = '#f0c7a4';
+    const armColor = '#ffd9a8';
+    const doneColor = '#5fe3a1';
+    btn.style.cssText =
+      'display:block;width:100%;margin:6px 0 0;padding:4px 0;border-radius:999px;' +
+      `border:1px solid ${baseBorder};background:rgba(255,140,90,.07);color:${baseColor};` +
+      'font:inherit;font-size:10px;line-height:1.5;letter-spacing:.08em;cursor:pointer;';
+    let armed = false;
+    let armTimer = 0;
+    let doneTimer = 0;
+    const reset = (text: string, color: string) => {
+      window.clearTimeout(armTimer);
+      window.clearTimeout(doneTimer);
+      armTimer = 0;
+      doneTimer = 0;
+      armed = false;
+      btn.textContent = text;
+      btn.style.color = color;
+    };
+    btn.addEventListener('pointerenter', (e) => {
+      btn.style.borderColor = 'rgba(255,170,120,.85)';
+      if (e.pointerType === 'mouse') {
+        showTip(
+          btn,
+          '清空本机「我的背包」里全部已获得道具记录（需 3 秒内连点两次确认）；清除后本次进入场景中已发过的小游戏关卡奖励可重新获得，重进场景后全部奖励均可重新获得',
+        );
+      }
+    });
+    btn.addEventListener('pointerleave', (e) => {
+      btn.style.borderColor = baseBorder;
+      if (e.pointerType === 'mouse') hideTip();
+    });
+    btn.addEventListener('click', () => {
+      if (doneTimer) reset('清除已获得道具', baseColor);
+      if (!armed) {
+        armed = true;
+        btn.textContent = '再点一次确认清除';
+        btn.style.color = armColor;
+        armTimer = window.setTimeout(() => reset('清除已获得道具', baseColor), 3000);
+        return;
+      }
+      reset('已清除已获得道具', doneColor);
+      clearAllGifts();
+      this.rewardGiven.fill(false);
+      doneTimer = window.setTimeout(() => {
+        doneTimer = 0;
+        btn.textContent = '清除已获得道具';
+        btn.style.color = baseColor;
+      }, 2000);
+      hideTip();
+    });
+    content.appendChild(btn);
+  }
+
+  /** 纯享调参面板顶部的三个模式按钮：进入保护礼盒 / 进入圣诞高尔夫 / 返回纯享场景（仅纯享会话显示） */
+  private appendPureModeButtons(
+    content: HTMLElement,
+    showTip: (rowEl: HTMLElement, text: string) => void,
+    hideTip: () => void,
+  ): void {
+    const wrap = document.createElement('div');
+    wrap.style.cssText =
+      'display:flex;flex-direction:column;gap:5px;margin-bottom:7px;padding-bottom:6px;' +
+      'border-bottom:1px solid rgba(95,227,161,.18);';
+    const mk = (text: string, role: string, tip: string, onClick: () => void): void => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.dataset.role = role;
+      b.textContent = text;
+      b.style.cssText =
+        'display:block;width:100%;padding:5px 0;border-radius:999px;' +
+        'border:1px solid rgba(95,227,161,.4);background:rgba(95,227,161,.08);' +
+        'color:#c8f3dd;font:inherit;font-size:10.5px;line-height:1.5;letter-spacing:.06em;cursor:pointer;';
+      b.addEventListener('pointerenter', (e) => {
+        b.style.color = '#5fe3a1';
+        b.style.borderColor = 'rgba(95,227,161,.8)';
+        if (e.pointerType === 'mouse') showTip(b, tip);
+      });
+      b.addEventListener('pointerleave', (e) => {
+        b.style.color = '';
+        b.style.borderColor = '';
+        if (e.pointerType === 'mouse') hideTip();
+      });
+      b.addEventListener('click', () => {
+        hideTip();
+        onClick();
+      });
+      wrap.appendChild(b);
+    };
+    mk('进入保护礼盒小游戏', 'pure-enter-protect', '从规则介绍开始保护礼盒小游戏（结束后回到纯享场景）', () =>
+      this.startPureGame('protect'),
+    );
+    mk('进入圣诞高尔夫小游戏', 'pure-enter-golf', '从规则介绍开始圣诞高尔夫小游戏（结束后回到纯享场景）', () =>
+      this.startPureGame('golf'),
+    );
+    mk('进入纯享场景', 'pure-enter-scene', '中止当前小游戏 / 规则对话，回到纯享终态场景', () =>
+      this.returnToPureFromGame(),
+    );
+    content.appendChild(wrap);
+  }
+
+  /** 详情页右下角的调参面板：仅在纯享模式构建，积雪/甩雪参数实时可改，dispose 时移除 */
   private buildPanel(): void {
     const P = this.snowParams;
     const panel = document.createElement('div');
@@ -2771,7 +4073,7 @@ class TreeInstance implements SceneInstance {
       'display:flex;align-items:center;justify-content:space-between;gap:8px;cursor:pointer;' +
       'margin-bottom:2px;letter-spacing:.08em;';
     const title = document.createElement('div');
-    title.textContent = '积雪 · 甩雪 调参';
+    title.textContent = '纯享 · 调参';
     title.style.cssText = 'color:#5fe3a1;';
     const foldBtn = document.createElement('span');
     foldBtn.textContent = '收起 ▴';
@@ -2838,70 +4140,40 @@ class TreeInstance implements SceneInstance {
       tooltip.style.display = 'none';
     };
 
-    // 阶段开关行：写的是模块级 phaseState，当前实例只认构造时的快照，所以重进场景才生效
-    const phaseRows: Array<{
-      label: string;
-      key: 'ceremony' | 'snow' | 'arrive' | 'talk' | 'throwGifts' | 'retreat';
-      desc: string;
-    }> = [
-      {
-        label: '阶段一 · 出场仪式',
-        key: 'ceremony',
-        desc: '灯珠自下而上点亮 → 星核引爆 → 全屏亮起的开场流程。08 默认关闭：进入场景树已点亮。开启后重进场景先播仪式，再按后续阶段衔接。重进场景后生效。',
-      },
-      {
-        label: '阶段二 · 逐渐积雪',
-        key: 'snow',
-        desc: '雪从 0 按积满耗时匀速积到满。关闭后不做开场逐渐积雪；阶段三/四/五开启时树以无雪开场，对话选主题圣诞老人施法才积雪，全部关闭时直接以满雪状态出现。之后甩落的雪仍会按延时/耗时重新积回。重进场景后生效。',
-      },
-      {
-        label: '阶段三 · 圣诞老人出场动画',
-        key: 'arrive',
-        desc: '圣诞老人乘雪橇滑入降落并停稳，树保持无雪，直到阶段四对话选完主题、圣诞老人开始施法才积雪。默认开启：阶段一/二关闭时进场自动按顺序播放整段流程（出场→对话→下车抛礼物）。关闭后跳过出场动画，圣诞老人直接停在雪橇上进入对话或下车阶段。重进场景后生效。',
-      },
-      {
-        label: '阶段四 · 圣诞老人对话',
-        key: 'talk',
-        desc: '停稳后立刻从圣诞老人身上弹出三句对话气泡，第三句给三个选项（圣诞树变紫 / 雪花变粉 / 保持原样），选完立刻进入下车抛礼物。关闭后跳过对话，停稳 2 秒直接进入下车抛礼物。重进场景后生效。',
-      },
-      {
-        label: '阶段五 · 圣诞老人下车抛礼物',
-        key: 'throwGifts',
-        desc: '圣诞老人下车抛礼物，礼盒全部落树并可开始互动，抛礼时星冠会凝实一次。默认开启。关闭后跳过下车抛礼物，圣诞老人留在雪橇上，树上没有抛下的礼盒。重进场景后生效。',
-      },
-      {
-        label: '阶段六 · 圣诞老人退场',
-        key: 'retreat',
-        desc: '抛礼物结束后圣诞老人转身走回雪橇，播到 0.55s 暂停并弹出两句对话（逐句点击推进），点完后继续坐进雪橇停在 2.60s 坐定帧；随后驯鹿转身调头停一拍，自动接播起飞撤离（整组调头、向左奔跑，雪橇掉头完成后加速朝屏幕左上角飞离并淡出，掉头完成起跑时即冒出「拜拜」气泡并随雪橇淡出）。默认开启，依赖阶段五：关闭阶段五时不播退场（转身与起飞一并跳过）。重进场景后生效。',
-      },
-    ];
-    const phasePaints: Array<() => void> = [];
-    const sliderSyncs: Array<() => void> = [];
-    for (const pr of phaseRows) {
+    // 三个模式按钮：进入保护礼盒 / 进入圣诞高尔夫 / 回到纯享场景
+    this.appendPureModeButtons(content, showTip, hideTip);
+
+    // 礼盒显示开关：默认开；关闭后树上不显示任何礼盒（立即生效并记住选择）
+    {
+      const giftDescText =
+        '默认开启。关闭后圣诞树上不显示任何礼盒（互动礼盒、装饰礼盒与小游戏悬挂礼盒都会隐藏，立即生效并记住选择）。';
       const row = document.createElement('div');
-      row.style.cssText = 'margin-bottom:5px;';
+      row.style.cssText = 'margin-bottom:6px;padding-bottom:5px;border-bottom:1px solid rgba(95,227,161,.18);';
       const head = document.createElement('div');
       head.style.cssText = 'display:flex;justify-content:space-between;gap:8px;align-items:center;';
       const name = document.createElement('span');
-      name.textContent = pr.label;
+      name.textContent = '礼盒显示';
       name.style.cssText = 'cursor:help;border-bottom:1px dotted rgba(95,227,161,.45);';
       const sw = document.createElement('span');
+      sw.dataset.role = 'toggle-gift-visible';
       sw.style.cssText =
         'flex:none;cursor:pointer;font-size:10px;line-height:1.5;padding:0 9px;' +
         'border:1px solid rgba(95,227,161,.35);border-radius:999px;';
       const paint = () => {
-        sw.textContent = phaseState[pr.key] ? '开' : '关';
-        sw.style.color = phaseState[pr.key] ? '#5fe3a1' : '#6d857c';
+        sw.textContent = this.giftsVisible ? '开' : '关';
+        sw.style.color = this.giftsVisible ? '#5fe3a1' : '#6d857c';
       };
       paint();
-      phasePaints.push(paint);
+      this.giftTogglePaints.push(paint);
       sw.addEventListener('click', () => {
-        phaseState[pr.key] = !phaseState[pr.key];
-        paint();
+        this.giftsVisible = !this.giftsVisible;
+        treeGiftVisible = this.giftsVisible;
+        for (const p of this.giftTogglePaints) p();
         savePanelState(this.snowParams, phaseState);
+        if (!this.giftsVisible) this.hideTreeGiftsNow();
       });
       const desc = document.createElement('div');
-      desc.textContent = pr.desc;
+      desc.textContent = giftDescText;
       desc.style.cssText =
         'display:none;color:#7fae98;font-size:10px;line-height:1.5;margin-top:3px;padding-right:2px;';
       name.addEventListener('click', () => {
@@ -2910,27 +4182,17 @@ class TreeInstance implements SceneInstance {
         name.style.color = open ? '#5fe3a1' : '';
       });
       row.addEventListener('pointerenter', (e) => {
-        if (e.pointerType === 'mouse') showTip(row, pr.desc);
+        if (e.pointerType === 'mouse') showTip(row, giftDescText);
       });
       row.addEventListener('pointerleave', (e) => {
         if (e.pointerType === 'mouse') hideTip();
       });
-      if (pr.key === 'arrive') {
-        // 预演：不等真实触发条件，立刻按当前阶段开关重放整段流程（方便验收）
-        const pv = document.createElement('span');
-        pv.textContent = '预演';
-        pv.style.cssText =
-          'flex:none;cursor:pointer;font-size:10px;line-height:1.5;padding:0 9px;' +
-          'border:1px solid rgba(95,227,161,.25);border-radius:999px;color:#8fb8a4;';
-        pv.addEventListener('click', () => this.previewSanta());
-        head.append(name, pv, sw);
-      } else {
-        head.append(name, sw);
-      }
+      head.append(name, sw);
       row.append(head, desc);
       content.appendChild(row);
     }
 
+    const sliderSyncs: Array<() => void> = [];
     const rows: Array<{
       key: keyof typeof P;
       label: string;
@@ -3055,7 +4317,7 @@ class TreeInstance implements SceneInstance {
     resetBtn.addEventListener('pointerenter', (e) => {
       resetBtn.style.color = '#5fe3a1';
       resetBtn.style.borderColor = 'rgba(95,227,161,.75)';
-      if (e.pointerType === 'mouse') showTip(resetBtn, '把积雪/甩雪参数和阶段开关恢复为默认值；阶段开关重进场景后生效');
+      if (e.pointerType === 'mouse') showTip(resetBtn, '把积雪/甩雪参数和礼盒显示恢复为默认值');
     });
     resetBtn.addEventListener('pointerleave', (e) => {
       resetBtn.style.color = '';
@@ -3065,12 +4327,15 @@ class TreeInstance implements SceneInstance {
     resetBtn.addEventListener('click', () => {
       Object.assign(this.snowParams, SNOW_DEFAULTS);
       Object.assign(phaseState, PHASE_DEFAULTS);
+      this.giftsVisible = GIFT_VISIBLE_DEFAULT;
+      treeGiftVisible = GIFT_VISIBLE_DEFAULT;
       clearPanelState();
       for (const sync of sliderSyncs) sync();
-      for (const paint of phasePaints) paint();
+      for (const paint of this.giftTogglePaints) paint();
       hideTip();
     });
     content.appendChild(resetBtn);
+    this.appendClearGiftsButton(content, showTip, hideTip);
     const read = document.createElement('div');
     read.style.cssText =
       'margin-top:2px;color:#8fb8a4;border-top:1px solid rgba(95,227,161,.18);padding-top:5px;';
@@ -3088,12 +4353,12 @@ class TreeInstance implements SceneInstance {
     // 积雪：星核引爆后就开始（调试期提前了起点），匀速积到 1。
     // 小幅度拖拽完全不影响；转速超过甩雪阈值才算打断——甩雪进行中不积，
     // 闸门被持续刷新，停下后还要再过 delay 才恢复，已积的雪不重来。
-    // 阶段二关闭只跳过开场逐渐积雪；进入阶段三/礼盒互动（santaShown）后甩落的雪仍会回补
+    // 阶段一关闭只跳过开场逐渐积雪；进入阶段二/三/礼盒互动（santaShown）后甩落的雪仍会回补
     // 但圣诞老人出场/对话/魔法过渡期间暂停回补：甩净后树保持无雪直到用户完成选择
     const P = this.snowParams;
     if (
       this.snowOn &&
-      (this.ph.snow || this.santaShown) &&
+      (this.ph.intro || this.santaShown) &&
       !this.snowRefillPaused() &&
       this.dragW <= P.shedW0 &&
       this.t - this.snowGateT >= P.delay
@@ -3116,44 +4381,175 @@ class TreeInstance implements SceneInstance {
     this.uRef.value = target;
 
     if (ctx.active) {
+      this.maybeRunSkippedEntry();
       const inp = ctx.input;
-      if (inp.down && !this.wasDown) this.yawVel = 0;
-      if (inp.down) {
-        const dyaw = inp.dx * 0.0058;
-        this.yaw += dyaw;
-        // 惯性取最近约 70ms 的平均角速度而不是松手前最后一帧：
-        // 最后一次 pointermove 和 pointerup 之间常隔着一帧 dx=0，只看最后一帧会直接停死
-        const inst = dyaw / Math.max(ctx.dt, 1 / 240) * 0.45;
-        this.yawVel += (inst - this.yawVel) * Math.min(1, ctx.dt * 14);
-        this.spinW = dyaw / Math.max(ctx.dt, 1 / 240);
+      let gameFrozen = false;
+      if (this.gameOn && this.gameMode === 'golf') {
+        // 圣诞高尔夫接管旋转：瞄准阶段按住左键水平旋转圣诞树，松手按最近 ~120ms 平均角速度击飞礼物
+        gameFrozen = this.phase === 'intro' || this.phase === 'flying' || this.phase === 'won' || this.phase === 'lost';
+        this.pitchTarget = 0;
+        if (this.phase === 'playing') {
+          if (inp.down && !this.wasDown) {
+            this.yawVel = 0;
+            this.golfHist.length = 0;
+          }
+          if (inp.down) {
+            const dts = Math.max(ctx.dt, 1 / 240);
+            const dyaw = inp.dx * GOLF_SWIPE;
+            const omega = dyaw / dts;
+            this.yaw += dyaw;
+            this.yawVel += (omega * 0.45 - this.yawVel) * Math.min(1, ctx.dt * 14);
+            this.golfHist.push({ dt: ctx.dt, w: omega });
+            let histT = 0;
+            for (const h of this.golfHist) histT += h.dt;
+            while (this.golfHist.length > 1 && histT - this.golfHist[0].dt >= GOLF_SPEED_SMOOTH) {
+              histT -= this.golfHist.shift()!.dt;
+            }
+            this.spinW = omega;
+            this.dragW = Math.abs(omega);
+            this.netSpeed = omega / GAME_SPEED_SCALE;
+            this.wasDown = true;
+          } else if (this.wasDown) {
+            // 快速甩动可能整段落在两帧之间：松手帧若还有没被采样到的指针位移，补进力度样本
+            if (Math.abs(inp.dx) > 1e-3) {
+              this.golfHist.push({ dt: ctx.dt, w: (inp.dx * GOLF_SWIPE) / Math.max(ctx.dt, 1 / 240) });
+            }
+            const w = this.golfReleaseOmega();
+            this.wasDown = false;
+            this.golfHist.length = 0;
+            this.launchGolf(w);
+          } else {
+            this.yaw += this.yawVel * ctx.dt * 2.4;
+            this.yawVel *= Math.pow(0.05, ctx.dt);
+            this.spinW = 0;
+            this.dragW = 0;
+            this.netSpeed = 0;
+          }
+        } else {
+          this.yaw += this.yawVel * ctx.dt * 2.4;
+          this.yawVel *= Math.pow(0.05, ctx.dt);
+          this.spinW = 0;
+          this.dragW = 0;
+          this.netSpeed = 0;
+          this.wasDown = inp.down;
+        }
+      } else if (this.gameOn) {
+        // 保护礼盒小游戏接管旋转：保护阶段 / 两档起步 / 150ms 测速 / 胜利冻结，沿用 tree10 逻辑
+        if (this.phase === 'grace') {
+          this.runT = Math.min(this.gp.grace, this.runT + ctx.dt);
+          if (this.runT >= this.gp.grace) this.phase = 'playing';
+        }
+        gameFrozen = this.phase === 'won';
+        const accel2At = this.gp.accel2At;
+        if (this.phase === 'playing') this.spoolT = Math.min(accel2At + GAME_SPOOL_STAGE, this.spoolT + ctx.dt);
+        // 起步第 1 档不提示；进入第 2 档加速（50%→100%）时圣诞老人弹一次气泡
+        if (this.phase === 'playing' && !this.accelCue && this.spoolT >= accel2At) {
+          this.accelCue = true;
+          this.openAccelBubble();
+        }
+        let ramp = 0;
+        if (!gameFrozen && (this.phase === 'playing' || this.phase === 'lost')) {
+          const u = this.spoolT / GAME_SPOOL_STAGE;
+          ramp = u < 1
+            ? 0.5 * smooth(0, 1, u)
+            : 0.5 + 0.5 * smooth(accel2At, accel2At + GAME_SPOOL_STAGE, this.spoolT);
+        }
+        const baseSpin = gameFrozen ? 0 : this.gp.base * GAME_SPEED_SCALE * ramp;
+        let dragOmega = 0;
+        if (gameFrozen) {
+          this.yawVel = 0;
+          this.dragHist.length = 0;
+          this.wasDown = inp.down;
+          this.pitchTarget += (0 - this.pitchTarget) * Math.min(1, ctx.dt * 6);
+        } else {
+          if (inp.down && !this.wasDown) {
+            this.yawVel = 0;
+            this.dragHist.length = 0;
+          }
+          if (inp.down) {
+            const dts = Math.max(ctx.dt, 1 / 240);
+            const dyaw = inp.dx * this.gp.swipe;
+            dragOmega = dyaw / dts;
+            // 惯性取最近约 70ms 的平均角速度而不是松手前最后一帧：
+            // 最后一次 pointermove 和 pointerup 之间常隔着一帧 dx=0，只看最后一帧会直接停死
+            const inst = dragOmega * 0.45;
+            this.yawVel += (inst - this.yawVel) * Math.min(1, ctx.dt * 14);
+            this.yaw += dyaw + baseSpin * ctx.dt;
+            this.pitchTarget = Math.max(-0.42, Math.min(0.5, this.pitchTarget + inp.dy * 0.003));
+          } else {
+            dragOmega = this.yawVel * 3.2;
+            this.yawVel *= Math.pow(0.05, ctx.dt);
+            this.yaw += dragOmega * ctx.dt + baseSpin * ctx.dt;
+            this.pitchTarget += (0 - this.pitchTarget) * Math.min(1, ctx.dt * 1.5);
+          }
+          this.wasDown = inp.down;
+        }
+
+        const hist = this.dragHist;
+        hist.push({ dt: ctx.dt, w: dragOmega });
+        let histT = 0;
+        for (const h of hist) histT += h.dt;
+        while (hist.length > 1 && histT - hist[0].dt >= GAME_SPEED_SMOOTH) {
+          histT -= hist.shift()!.dt;
+        }
+        let histW = 0;
+        let remain = GAME_SPEED_SMOOTH;
+        for (let k = hist.length - 1; k >= 0 && remain > 1e-6; k--) {
+          const h = hist[k];
+          const t = Math.min(h.dt, remain);
+          histW += h.w * t;
+          remain -= t;
+        }
+        const histSpan = Math.min(GAME_SPEED_SMOOTH, histT);
+        const smoothDrag = histSpan > 0 ? histW / histSpan : 0;
+
+        this.spinW = smoothDrag + baseSpin;
         this.dragW = Math.abs(this.spinW);
-        // 上下的幅度收小一点：俯仰只是临时观察视角，不需要那么大的行程
-        this.pitchTarget = Math.max(-0.42, Math.min(0.5, this.pitchTarget + inp.dy * 0.003));
+        this.netSpeed = this.spinW / GAME_SPEED_SCALE;
+        const gk = 1 - Math.exp(-ctx.dt / GAME_GAUGE_SMOOTH);
+        this.gaugeSpeed += (this.netSpeed - this.gaugeSpeed) * gk;
+        this.gaugeSpeedMid += (this.gaugeSpeed - this.gaugeSpeedMid) * gk;
       } else {
-        this.yaw += this.yawVel * ctx.dt * 3.2;
-        this.yawVel *= Math.pow(0.05, ctx.dt);
-        this.spinW = this.yawVel * 3.2;
-        this.dragW = Math.abs(this.spinW);
-        // 自转和卡片同档，否则从卡片点进全屏会像是停了
-        this.yaw += ctx.dt * 0.125 * this.motion * this.spinGate;
-        // 松手后俯仰缓慢回正：拖出的俯视/仰视只是临时视角，不留在原地
-        this.pitchTarget += (0 - this.pitchTarget) * Math.min(1, ctx.dt * 1.5);
+        if (inp.down && !this.wasDown) this.yawVel = 0;
+        if (inp.down) {
+          const dyaw = inp.dx * 0.0058;
+          this.yaw += dyaw;
+          // 惯性取最近约 70ms 的平均角速度而不是松手前最后一帧：
+          // 最后一次 pointermove 和 pointerup 之间常隔着一帧 dx=0，只看最后一帧会直接停死
+          const inst = dyaw / Math.max(ctx.dt, 1 / 240) * 0.45;
+          this.yawVel += (inst - this.yawVel) * Math.min(1, ctx.dt * 14);
+          this.spinW = dyaw / Math.max(ctx.dt, 1 / 240);
+          this.dragW = Math.abs(this.spinW);
+          // 上下的幅度收小一点：俯仰只是临时观察视角，不需要那么大的行程
+          this.pitchTarget = Math.max(-0.42, Math.min(0.5, this.pitchTarget + inp.dy * 0.003));
+        } else {
+          this.yaw += this.yawVel * ctx.dt * 3.2;
+          this.yawVel *= Math.pow(0.05, ctx.dt);
+          this.spinW = this.yawVel * 3.2;
+          this.dragW = Math.abs(this.spinW);
+          // 自转和卡片同档，否则从卡片点进全屏会像是停了
+          this.yaw += ctx.dt * 0.125 * this.motion * this.spinGate;
+          // 松手后俯仰缓慢回正：拖出的俯视/仰视只是临时视角，不留在原地
+          this.pitchTarget += (0 - this.pitchTarget) * Math.min(1, ctx.dt * 1.5);
+        }
+        this.wasDown = inp.down;
       }
-      this.wasDown = inp.down;
 
       this.pitch += (this.pitchTarget - this.pitch) * Math.min(1, ctx.dt * 6);
-      this.world.rotation.x = this.pitch + inp.py * 0.045;
+      const lockView = this.gameOn && (gameFrozen || this.gameMode === 'golf');
+      this.world.rotation.x = lockView ? this.pitch : this.pitch + inp.py * 0.045;
 
       const k = Math.min(1, ctx.dt * 2.6);
-      this.camX += (inp.px * 1.05 - this.camX) * k;
-      this.camY += (0.95 - inp.py * 0.5 - this.camY) * k;
+      this.camX += ((lockView ? 0 : inp.px * 1.05) - this.camX) * k;
+      this.camY += ((lockView ? 0.95 : 0.95 - inp.py * 0.5) - this.camY) * k;
       this.camera.position.x = this.camX;
       this.camera.position.y = this.camY;
-      this.camera.lookAt(this.camX * 0.22, 0.12, 0);
-      this.pointerNdcX = inp.px;
-      this.pointerNdcY = -inp.py;
+      this.lookAtBase.set(this.camX * 0.22, 0.12, 0);
+      this.camera.lookAt(this.lookAtBase);
+      this.pointerNdcX = lockView ? 0 : inp.px;
+      this.pointerNdcY = lockView ? 0 : -inp.py;
       let overCanvas = false;
-      if (!inp.down) {
+      if (!inp.down && !lockView) {
         // 调参面板/浮层会拦截指针，用命中测试确认指针下确实是画布容器（canvas 本身
         // pointer-events:none，命中到的是包着它的舞台容器）才算悬停
         const cx = (inp.px * 0.5 + 0.5) * window.innerWidth;
@@ -3161,6 +4557,20 @@ class TreeInstance implements SceneInstance {
         overCanvas = this.canvasHitAt(cx, cy) !== null;
       }
       this.pointerOn = overCanvas;
+
+      // 小游戏判定：净转速 = 默认自转（GO 后分两档从 0 升满）+ 拖拽/惯性角速度（仅保护礼盒模式）
+      if (this.gameOn && this.gameMode === 'protect' && this.phase === 'playing') {
+        this.surviveT = Math.min(this.gp.survive, this.surviveT + ctx.dt);
+        if (Math.abs(this.netSpeed) > this.gp.danger) {
+          const excess = Math.max(0, Math.abs(this.netSpeed) - Math.max(0, this.gp.danger)) / this.gaugeSpan();
+          const mult = Math.min(GAME_OVERSPEED_MAX, Math.max(1, 1 + GAME_OVERSPEED_GAIN * excess));
+          this.dangerT += ctx.dt * mult;
+          if (this.dangerT >= this.gp.dangerHold) this.loseGame();
+        } else if (this.dangerT > 0) {
+          this.dangerT = Math.max(0, this.dangerT - ctx.dt * this.gp.dangerHold * this.gp.recover);
+        }
+        if (this.phase === 'playing' && this.surviveT >= this.gp.survive) this.winGame();
+      }
     } else {
       // 缩略图：固定小俯角 + 缓慢自转，不做交互
       this.pointerOn = false;
@@ -3172,8 +4582,11 @@ class TreeInstance implements SceneInstance {
       this.camY += (0.95 - this.camY) * Math.min(1, ctx.dt * 2);
       this.camera.position.x = this.camX;
       this.camera.position.y = this.camY;
+      this.lookAtBase.set(0, 0.12, 0);
       this.camera.lookAt(0, 0.12, 0);
     }
+
+    this.applyGolfCamera(ctx.dt, aspect, target);
 
     // 星冠屏幕投影：凝实后点击命中判定与悬停手型光标共用
     if (!this.thumb) {
@@ -3205,13 +4618,14 @@ class TreeInstance implements SceneInstance {
         this.shedAccum -= n;
         this.spawnShed(n);
       }
-      // 阶段三触发：积雪到过满之后又完全甩净。判定放在甩雪进行中——
+      // 阶段二触发：积雪到过满之后又完全甩净。判定放在甩雪进行中——
       // 若放到分支外，停下后积雪回补一帧就把 0.0008 补过阈值，会漏触发
       if (
+        !this.pureMode &&
         this.snowMaxHit &&
         this.uSnow.value <= 0.001 &&
         !this.santaShown &&
-        (this.ph.arrive || this.ph.talk || this.ph.throwGifts)
+        (this.ph.arrive || this.ph.talk || this.ph.gifts || this.ph.return || this.ph.game || this.ph.ending || this.ph.exit)
       ) {
         this.santaShown = true;
         this.launchSanta();
@@ -3227,6 +4641,8 @@ class TreeInstance implements SceneInstance {
       if (this.magic) this.pumpMagic(ctx.dt);
       this.pumpCastSpark(ctx.dt);
     }
+    // 阶段八：阶段七彻底结束（圣诞老人离场动画播完或阶段七跳过）后弹出完成确认
+    this.maybeEnterExitPhase();
 
     // 面板读数：雪量 + 当前转速，节流到约 8 帧一次
     if (this.panelRead && (this.panelTick++ & 7) === 0) {
@@ -3240,6 +4656,7 @@ class TreeInstance implements SceneInstance {
     // 让一个星尖竖直朝上，再叠一点很慢的摇摆
     this.star.rotateZ(Math.PI / 2 + Math.sin(this.t * 0.45) * 0.09);
     if (this.dialogHandle?.open) this.updateDialogAnchor();
+    if (this.gameDialog?.open) this.updateGameDialogAnchor();
 
     // 顶部粒子五角星：凝实后保持到用户点击，点击才炸开回落
     const canCond = !this.introOn && !this.thumb && !reducedMotion;
@@ -3250,7 +4667,8 @@ class TreeInstance implements SceneInstance {
         this.uBurstT.value = this.starBurstT;
         if (this.starBurstT >= STAR_SCATTER_DUR) {
           this.starBurstT = -1;
-          this.starCondT = 0;
+          // 小游戏保护阶段炸开播完立刻进入聚合，不等 30s 静散
+          this.starCondT = this.gameOn && this.phase === 'grace' ? STAR_COND_GAP : 0;
           this.starCond = 0;
           this.uBurstT.value = 99;
         }
@@ -3352,6 +4770,21 @@ class TreeInstance implements SceneInstance {
         : 1;
     this.star.scale.setScalar(grow * settle * swell * (1 + 0.14 * starBurst));
     this.starMat.uniforms.uBoost.value = this.starBoost;
+
+    if (this.gameOn) {
+      if (this.gameMode === 'golf') {
+        this.updateGolf(ctx.dt);
+      } else {
+        this.updateGift(ctx.dt, ctx.active);
+        this.updateGameUi();
+        if (this.accelT >= 0) this.updateAccelBubble(ctx.dt);
+      }
+    }
+
+    // 场景操作引导：按当前流程状态同步左上角卡片（未开启/缩略图时自动跳过）
+    // 礼盒显示关闭：树上任何礼盒都不绘制（含小游戏悬挂礼盒与已开盒动画层）
+    if (!this.giftsVisible) this.hideTreeGiftVisuals();
+    if (this.guide) this.syncGuide(ctx.active);
   }
 
   /** 从树冠表面随机挑点抛出 n 颗雪粒：初速 = 树面在该点的真实线速度（切向）+ 向外/向上的散布 */
@@ -3425,28 +4858,31 @@ class TreeInstance implements SceneInstance {
     this.shedLifeAttr!.needsUpdate = true;
   }
 
-  /* ---- 阶段三：圣诞老人出场 ---- */
+  /* ---- 阶段二：甩雪出场 ---- */
 
-  previewSanta(): void {
-    this.autoEntry = false;
+  /** 阶段二关闭（后续仍有阶段开启）：先等阶段一完成（点亮、满雪），再以落地站定帧进入阶段三/跳过，
+   * 被关闭的阶段由各自的结果态直接补齐状态，只跳过动画不抹掉变化 */
+  private maybeRunSkippedEntry(): void {
+    if (this.pureMode || !this.skipArrivalEntry || this.skipEntryStarted || this.thumb) return;
+    if (this.santaFailed || !this.santaReady) return;
+    if (this.introOn && this.introT < T_END) return;
+    if (this.ph.intro && !reducedMotion && this.uSnow.value < 0.999) return;
+    // 阶段四及之后任一开启（含仅阶段八开启）都需要抛礼物层（抛礼起点 / 返场所需数据 / 收尾装饰礼盒）
+    const needThrow = this.ph.gifts || this.ph.return || this.ph.game || this.ph.ending || this.ph.exit;
+    if (needThrow && !this.throwData && !this.throwFailed) return;
+    // 阶段五/六开启时需要返场追加层（游戏前站定帧与站姿对话）
+    const needGame = this.ph.return || this.ph.game;
+    if (needGame && !this.gameData && !this.gameFailed) return;
+    this.skipEntryStarted = true;
     this.santaShown = true;
     this.launchSanta();
   }
 
-  /** 阶段一/二关闭且三/四/五至少一项开启：数据就绪后自动依次播放整段流程 */
-  private maybeEnterAuto(): void {
-    if (
-      !this.autoEntry
-      || this.autoLaunched
-      || this.santaFailed
-      || !this.santaReady
-      || (this.ph.throwGifts && !this.throwData && !this.throwFailed)
-      || this.santaShown
-      || this.santaPending
-    ) return;
-    this.autoLaunched = true;
-    this.santaShown = true;
-    this.launchSanta();
+  /** 阶段七等待中的进入请求：退场数据就绪后再真正进入阶段七 */
+  private tryEnterEndingPhase(): void {
+    if (!this.endingPending || this.ending || this.endingLeave || this.thumb) return;
+    if (!this.santaReady || !this.retreatData) return;
+    this.enterEndingPhase();
   }
 
   private setTheme(treePurple: boolean, snowPink: boolean): void {
@@ -3466,8 +4902,6 @@ class TreeInstance implements SceneInstance {
   /** 出场/对话/魔法过渡期间暂停自然积雪回补：甩净触发的圣诞老人流程全程保持无雪直到选择完成 */
   private snowRefillPaused(): boolean {
     if (this.magic) return true;
-    // 自动阶段三流程开场（含资产就绪前的等待）保持无雪，直到对话选完主题由施法/后续流程接管
-    if (this.autoEntry && !this.santaFailed && this.santaStage === 'idle') return true;
     return this.santaStage === 'arrive' || this.santaStage === 'talk' || this.santaStage === 'rest';
   }
 
@@ -3588,7 +5022,7 @@ class TreeInstance implements SceneInstance {
     this.updateDialogAnchor();
   }
 
-  /** 阶段六退场播到 0.55s 关键帧：停住并弹两句台词，点两次后关闭气泡继续播放 */
+  /** 阶段四退场播到 0.55s 关键帧：停住并弹两句台词，点两次后关闭气泡继续播放 */
   private openRetreatDialog(): void {
     this.retreatPaused = true;
     this.yawVel = 0;
@@ -3608,13 +5042,171 @@ class TreeInstance implements SceneInstance {
     });
   }
 
+  /** 阶段三跳过（对话关闭）：不播三选对话与施法，保持原样主题，把阶段三结束态（满雪）直接落地 */
+  private applyTalkSkip(): void {
+    this.magic = null;
+    this.dismissSantaDialog();
+    this.castState = 'none';
+    this.castFadeT = 0;
+    this.setTheme(false, false);
+    this.uSnow.value = 1;
+    this.snowMaxHit = true;
+  }
+
+  /** 跳过抛礼物时把星冠直接置为凝实态（与正常抛礼时刻 triggerThrowStar 后的稳定态一致，可点击炸开放出星内礼盒） */
+  private solidifyStarForSkip(): void {
+    if (this.thumb || reducedMotion || this.introOn) return;
+    this.starThrowTriggered = true;
+    this.starHoldScattered = false;
+    this.starArriveBurstPending = false;
+    this.starBurstT = -1;
+    this.starCondForced = false;
+    this.starCondDone = true;
+    this.starCondT = STAR_COND_GAP + STAR_COND_IN;
+    this.starCond = 1;
+    this.uBurstT.value = 99;
+    this.starSolidGain.value = 0;
+    if (this.starSolid) this.starSolid.visible = false;
+  }
+
+  /** 仅用于「减少动态」降级：阶段四开启但不播抛礼物动画，直接落到 6 只礼盒落树可点击、
+   * 星冠凝实的末帧姿态，再收起圣诞老人旧层等 6 只礼盒打开后返场 */
+  private applyStage5Skip(): void {
+    if (!this.santaGroup || this.santaFailed) return;
+    if (!this.throwPts) {
+      if (this.throwData) this.buildThrowStage(this.throwData);
+      if (!this.throwPts) {
+        this.completeGiftsSkipped();
+        return;
+      }
+    }
+    this.magic = null;
+    this.castState = 'none';
+    this.castFadeT = 0;
+    this.dismissSantaDialog();
+    this.santaStage = 'throw';
+    this.santaT = SANTA_THROW_START + Math.max(SANTA_THROW_CLIP, SANTA_GIFT_END_T) + 0.1;
+    this.santaLanded = true;
+    this.solidifyStarForSkip();
+    // 减少动态不播退场动画：直接收起圣诞老人，等礼盒全开返场
+    this.applyStage6Done();
+  }
+
+  /** 阶段四的圣诞老人退场完成（退场动画播完 / 减少动态直接收起）：
+   * 圣诞老人、雪橇、驯鹿全部离场（隐藏旧动画层） */
+  private applyStage6Done(): void {
+    if (this.retreatFinished) return;
+    this.retreatFinished = true;
+    this.retireSantaLayers();
+  }
+
+  /** 阶段四跳过：视为 6 只互动礼盒已全部获得、圣诞老人已离场、树上互动礼盒收起，
+   * 直接交给阶段五（返场）或按后续开关跳过 */
+  private completeGiftsSkipped(): void {
+    this.magic = null;
+    this.dismissSantaDialog();
+    this.castState = 'none';
+    this.castFadeT = 0;
+    this.santaStage = 'stay';
+    this.santaLanded = true;
+    this.solidifyStarForSkip();
+    this.hideTreeGiftsForGame();
+    this.applyStage6Done();
+    this.enterPhaseReturn();
+  }
+
+  /** 阶段四全部完成（6 只互动礼盒均已获得、圣诞老人已离场）→ 阶段五：返场动画开始 / 阶段五跳过 */
+  private enterPhaseReturn(): void {
+    if (this.giftsPhaseFinished) return;
+    this.giftsPhaseFinished = true;
+    if (!this.ph.return) {
+      this.enterAfterReturnSkip();
+      return;
+    }
+    this.startSantaReturn();
+  }
+
+  /** 阶段五跳过（返场与游戏前对话）：其结束态 = 圣诞老人已站到游戏前站定帧；
+   * 阶段六开启则直接弹「游戏开始」，阶段六也跳过则进阶段七 */
+  private enterAfterReturnSkip(): void {
+    if (this.ph.game) {
+      this.showGameStand();
+      this.beginStage6Game();
+      return;
+    }
+    this.enterEndingPhase();
+  }
+
+  /** 阶段二结束态（落地站定）→ 阶段三（第一句对话气泡）或阶段三跳过 */
   private onArriveStopped(): void {
     this.santaLanded = true;
     if (this.ph.talk) {
       this.openSantaDialog();
       return;
     }
-    this.santaStage = this.ph.throwGifts ? 'rest' : 'stay';
+    // 阶段三关闭：默认保持原样主题 + 满雪，直接进入阶段四
+    this.applyTalkSkip();
+    this.enterPhaseGifts();
+  }
+
+  /** 阶段三完成/跳过 → 阶段四（下车走到树旁抛礼）或阶段四跳过 */
+  private enterPhaseGifts(): void {
+    if (!this.ph.gifts) {
+      this.completeGiftsSkipped();
+      return;
+    }
+    if (reducedMotion) {
+      this.santaStage = 'stay';
+      this.applyStage5Skip();
+      return;
+    }
+    this.santaStage = 'rest';
+  }
+
+  /** 隐藏圣诞老人及雪橇驯鹿的全部旧动画层（离场完成态）；不影响返场层与树上礼盒 */
+  private retireSantaLayers(): void {
+    this.santaDeparted = true;
+    this.retreatT = -1;
+    this.retreatPaused = false;
+    this.retreatHoldDone = false;
+    this.turnT = -1;
+    this.takeoffT = -1;
+    this.takeoffWaitT = 0;
+    this.castState = 'none';
+    this.castFadeT = 0;
+    if (this.santaPts) for (const p of this.santaPts) p.visible = false;
+    if (this.throwPts) for (const p of this.throwPts) p.visible = false;
+    if (this.throwMat) this.throwMat.uniforms.uGlow.value = 0;
+    if (this.castPts) for (const p of this.castPts) p.visible = false;
+    if (this.castMat) this.castMat.uniforms.uGlow.value = 0;
+    if (this.retreatPts) for (const p of this.retreatPts) p.visible = false;
+    if (this.retreatMat) this.retreatMat.uniforms.uGlow.value = 0;
+    if (this.turnPts) for (const p of this.turnPts) p.visible = false;
+    if (this.turnMat) this.turnMat.uniforms.uGlow.value = 0;
+    if (this.takeoffPts) for (const p of this.takeoffPts) p.visible = false;
+    if (this.takeoffMat) this.takeoffMat.uniforms.uGlow.value = 0;
+    if (this.takeoffGroup) this.takeoffGroup.position.set(0, 0, 0);
+    if (this.santaPoolMat) this.santaPoolMat.uniforms.uI.value = 0;
+    this.setGiftCursor(false);
+    this.dismissFarewell();
+  }
+
+  /** 阶段七跳过：跳过收尾对话与离场动画，直接到阶段七结束态（圣诞老人与雪橇驯鹿消失；
+   *  圣诞树仍保持恢复后的树态：满雪、装饰礼盒遍布树身、缓缓自转） */
+  private finishEndingSkipped(): void {
+    this.dismissGameDialog();
+    this.dismissRedeemShop();
+    this.dismissAccelBubble();
+    this.dismissFarewell();
+    this.gameT = -1;
+    this.gameFadeT = 1;
+    if (this.gamePts) for (const p of this.gamePts) p.visible = false;
+    if (this.gameMat) this.gameMat.uniforms.uGlow.value = 0;
+    if (this.returnGroup) this.returnGroup.visible = false;
+    if (this.returnPts) for (const p of this.returnPts) p.visible = false;
+    if (this.returnMat) this.returnMat.uniforms.uGlow.value = 0;
+    this.retireSantaLayers();
+    this.restoreEndingTreeState();
   }
 
   private onDialogChoose(choice: SantaDialogChoice): void {
@@ -3655,7 +5247,7 @@ class TreeInstance implements SceneInstance {
     this.setTheme(treePurple, snowPink);
     m.stage = 'final';
     m.t = 0;
-    // 施法结束后停住等用户点击气泡：点击才交棒第三部分（阶段五关闭则点击后保持定格）
+    // 施法结束后停住等用户点击气泡：点击才交棒第三部分（阶段四关闭则直接进阶段四跳过）
     this.dialogHandle?.setLine(treePurple ? MAGIC_FINAL_LINE_PURPLE : MAGIC_FINAL_LINE, () => {
       if (this.magic?.stage === 'final') this.finishMagic();
     });
@@ -3714,35 +5306,27 @@ class TreeInstance implements SceneInstance {
     this.magic = null;
     this.dismissSantaDialog();
     if (this.santaStage !== 'talk') return;
+    // 阶段四关闭：施法结束即视为阶段四已完成（6 礼盒全部获得、圣诞老人已离场）
+    if (!this.ph.gifts) {
+      this.completeGiftsSkipped();
+      return;
+    }
     if (reducedMotion) {
-      if (this.ph.throwGifts) {
-        this.santaT = SANTA_THROW_START + Math.max(SANTA_THROW_CLIP, SANTA_GIFT_END_T) + 0.1;
-        this.santaStage = 'throw';
-      } else {
-        this.santaStage = 'stay';
-      }
+      this.santaStage = 'stay';
+      // 阶段四开启但减少动态不播抛礼动画：落到礼盒落树可互动的降级末帧
+      this.applyStage5Skip();
       return;
     }
     const castFlow = !!m && m.choice !== 'keep';
-    if (this.ph.throwGifts) {
-      if (castFlow) {
-        // 第三部分从 2-3 首帧（旧时间轴 1.10s）开始；施法层在 SANTA_XFADE 内交叉淡出
-        this.castState = 'fade';
-        this.castFadeT = 0;
-        this.santaT = SANTA_THROW_START + SANTA_PART3_START_T;
-        this.santaStage = 'throw';
-      } else {
-        // 保持原样：保留施法阶段已播到的进度，从当前位置无缝续播
-        this.santaStage = 'throw';
-      }
-    } else if (castFlow) {
-      // 阶段五关闭：第一+第二部分演完，停在施法末帧
-      this.castState = 'stay';
-      this.santaStage = 'stay';
+    if (castFlow) {
+      // 第三部分从 2-3 首帧（旧时间轴 1.10s）开始；施法层在 SANTA_XFADE 内交叉淡出
+      this.castState = 'fade';
+      this.castFadeT = 0;
+      this.santaT = SANTA_THROW_START + SANTA_PART3_START_T;
+      this.santaStage = 'throw';
     } else {
-      // 阶段五关闭（保持原样）：停在 1.25s 处，作为阶段四的延伸姿势
-      this.santaT = Math.max(this.santaT, SANTA_THROW_START + SANTA_THROW_CAST_HOLD_T);
-      this.santaStage = 'stay';
+      // 保持原样：保留施法阶段已播到的进度，从当前位置无缝续播
+      this.santaStage = 'throw';
     }
   }
 
@@ -3760,12 +5344,15 @@ class TreeInstance implements SceneInstance {
           this.santaPending = false;
           this.launchSanta();
         }
-        this.maybeEnterAuto();
+        this.maybeRunSkippedEntry();
+        this.tryEnterEndingPhase();
+        this.maybeEnterPureFinal();
       })
       .catch((err) => {
         console.warn('santa-points.bin 加载失败，圣诞老人出场不可用', err);
         this.santaFailed = true;
         this.santaPending = false;
+        this.maybeEnterPureFinal();
       });
     // 抛礼物衔接段独立加载：失败只少一段衔接动画，出场照常
     fetch(santaThrowPointsUrl)
@@ -3775,13 +5362,16 @@ class TreeInstance implements SceneInstance {
       })
       .then((buf) => {
         this.throwData = parseSantaBin(buf);
+        // 阶段七需要在树上恢复静态装饰礼盒，因此收尾阶段同样补建抛礼层
         if (this.santaGroup && !this.throwPts) this.buildThrowStage(this.throwData);
-        this.maybeEnterAuto();
+        this.maybeRunSkippedEntry();
+        this.maybeEnterPureFinal();
       })
       .catch((err) => {
         console.warn('santa-throw-points.bin 加载失败，抛礼物衔接段不可用', err);
         this.throwFailed = true;
-        this.maybeEnterAuto();
+        this.maybeRunSkippedEntry();
+        this.maybeEnterPureFinal();
       });
     // 施法段（2-2 综合视频）独立加载：失败则施法期间停在第一部分末帧，流程照常
     fetch(santaCastPointsUrl)
@@ -3791,7 +5381,7 @@ class TreeInstance implements SceneInstance {
       })
       .then((buf) => {
         this.castData = parseSantaBin(buf);
-        if (this.santaGroup && !this.castPts) this.buildCastStage(this.castData);
+        if (this.santaGroup && !this.ending && !this.endingLeave && !this.castPts) this.buildCastStage(this.castData);
       })
       .catch((err) => {
         console.warn('santa-cast-points.bin 加载失败，施法动画不可用', err);
@@ -3804,7 +5394,8 @@ class TreeInstance implements SceneInstance {
       })
       .then((buf) => {
         this.retreatData = parseSantaBin(buf);
-        if (this.santaGroup && !this.retreatPts) this.buildRetreatStage(this.retreatData);
+        if (this.santaGroup && !this.ending && !this.endingLeave && !this.retreatPts) this.buildRetreatStage(this.retreatData);
+        this.tryEnterEndingPhase();
       })
       .catch((err) => {
         console.warn('santa-retreat-points.bin 加载失败，退场动画不可用', err);
@@ -3817,7 +5408,7 @@ class TreeInstance implements SceneInstance {
       })
       .then((buf) => {
         this.turnData = parseSantaBin(buf);
-        if (this.santaGroup && !this.turnPts) this.buildTurnStage(this.turnData);
+        if (this.santaGroup && !this.ending && !this.endingLeave && !this.turnPts) this.buildTurnStage(this.turnData);
       })
       .catch((err) => {
         console.warn('santa-reindeer-turn-points.bin 加载失败，驯鹿转身动画不可用', err);
@@ -3830,7 +5421,7 @@ class TreeInstance implements SceneInstance {
       })
       .then((buf) => {
         this.takeoffData = parseSantaBin(buf);
-        if (this.santaGroup && !this.takeoffPts) this.buildTakeoffStage(this.takeoffData);
+        if (this.santaGroup && !this.ending && !this.endingLeave && !this.takeoffPts) this.buildTakeoffStage(this.takeoffData);
       })
       .catch((err) => {
         console.warn('santa-takeoff-points.bin 加载失败，起飞撤离动画不可用', err);
@@ -3843,10 +5434,17 @@ class TreeInstance implements SceneInstance {
       })
       .then((buf) => {
         this.gameData = parseSantaBin(buf);
-        if (this.santaGroup && !this.gamePts) this.buildGameStage(this.gameData);
+        if ((this.ph.return || this.ph.game) && this.santaGroup && !this.gamePts) {
+          this.buildGameStage(this.gameData);
+        }
+        this.maybeRunSkippedEntry();
+        this.maybeEnterPureFinal();
       })
       .catch((err) => {
         console.warn('santa-game-points.bin 加载失败，返场追加动画不可用', err);
+        this.gameFailed = true;
+        this.maybeRunSkippedEntry();
+        this.maybeEnterPureFinal();
       });
   }
 
@@ -4339,11 +5937,11 @@ class TreeInstance implements SceneInstance {
     const next = this.rewardQueue.shift();
     if (!next) return;
     this.rewardHandle = showGiftReward(next.itemId, next.desc ? { desc: next.desc } : undefined);
-    this.styleArtReward();
+    this.styleImageReward();
   }
 
-  /** 艺术字道具弹窗：共享弹窗按 112px 小图标展示图片，这里把图片框放大成方形主视觉 */
-  private styleArtReward(): void {
+  /** 带图道具（艺术字 / 圣诞徽章）弹窗：共享弹窗按 112px 小图标展示图片，这里把图片框放大成方形主视觉 */
+  private styleImageReward(): void {
     const img = document.querySelector<HTMLImageElement>('div[role="dialog"][aria-modal="true"] img');
     const box = img?.parentElement;
     if (!img || !box) return;
@@ -4468,6 +6066,11 @@ class TreeInstance implements SceneInstance {
   }
 
   private starHoverAt(ndcX: number, ndcY: number): boolean {
+    // 纯享模式终态不再提供星冠点击（避免放出礼盒/触发奖励流程）
+    if (this.pureMode) return false;
+    // 关闭「礼盒显示」时星冠隐藏的礼盒也不可点击放出
+    if (!this.giftsVisible) return false;
+    // 本轮未抽到星冠礼盒时也允许点击引爆星冠，只是不会有礼盒掉出（releaseStarGift 会直接跳过）
     if (!this.starCondDone || this.starBurstT >= 0) return false;
     const dx = (ndcX - this.starNdc.x) * this.camera.aspect;
     const dy = ndcY - this.starNdc.y;
@@ -4627,25 +6230,19 @@ class TreeInstance implements SceneInstance {
   }
 
   private rerollGiftKeys(): void {
-    const roles = pickGiftRoles(this.interactiveKeys);
-    this.clickableKey = roles.clickable;
-    this.speedDropKey = roles.speed;
-    this.swingDropKey = roles.swing;
-    this.snowDropKey = roles.snow;
-    this.verticalDropKey = roles.vertical;
-    this.starGiftKey = roles.star;
-    const arts = [...ART_GIFT_IDS];
-    for (let i = arts.length - 1; i > 0; i--) {
-      const j = Math.floor(Math.random() * (i + 1));
-      [arts[i], arts[j]] = [arts[j], arts[i]];
-    }
+    const roles = pickGiftRoles(this.interactiveKeys, this.phase4Roles);
+    this.clickableKey = roles.clickable ?? 0;
+    this.speedDropKey = roles.speed ?? 0;
+    this.swingDropKey = roles.swing ?? 0;
+    this.snowDropKey = roles.snow ?? 0;
+    this.verticalDropKey = roles.vertical ?? 0;
+    this.starGiftKey = roles.star ?? 0;
+    // 道具只跟互动方式绑定，不参与洗牌：同一互动方式永远给同一件奖励（艺术字 / 圣诞徽章）
     this.giftArtByKey.clear();
-    this.giftArtByKey.set(roles.clickable, arts[0]);
-    this.giftArtByKey.set(roles.speed, arts[1]);
-    this.giftArtByKey.set(roles.swing, arts[2]);
-    this.giftArtByKey.set(roles.snow, arts[3]);
-    this.giftArtByKey.set(roles.vertical, arts[4]);
-    this.giftArtByKey.set(roles.star, arts[5]);
+    for (const role of this.phase4Roles) {
+      const key = roles[role];
+      if (key !== undefined) this.giftArtByKey.set(key, ROLE_ART[role]);
+    }
     this.speedDir = 0;
     this.speedHold = 0;
     this.resetSwingState();
@@ -4656,7 +6253,7 @@ class TreeInstance implements SceneInstance {
 
   /** 快转摔落 + 积雪压落 + 左右反复甩落 + 上下反复摇晃：仅树已落定、礼盒可见时判定 */
   private pumpGiftConditions(ctx: FrameCtx): void {
-    if (!ctx.active || !this.santaLanded || !this.throwGifts) return;
+    if (!ctx.active || !this.santaLanded || !this.throwGifts || this.gameOn || this.ending) return;
     const speedInst = this.throwGifts.find((g) => g.def.key === this.speedDropKey);
     if (speedInst && speedInst.phase === 'idle' && speedInst.shown) {
       if (this.dragW > GIFT_SPEED_DROP_W) {
@@ -4880,10 +6477,15 @@ class TreeInstance implements SceneInstance {
   /** 6 只互动礼盒全部打开：圣诞老人再次从屏幕左上角出场（复用出场动画帧与滑入轨迹），
    * 原抛礼物时间线钉到末段保留树上其余礼盒，回归层由 pumpSantaReturn 驱动 */
   private startSantaReturn(): void {
+    if (!this.ph.return) return;
     if (this.santaReturned || !this.santaData || !this.santaGroup || !this.santaPts) return;
     this.santaReturned = true;
+    this.santaDeparted = false;
     this.magic = null;
     this.dismissSantaDialog();
+    this.dismissGameDialog();
+    this.dismissRedeemShop();
+    this.gameTalkStage = 'none';
     this.dismissFarewell();
     this.setGiftCursor(false);
     this.setStarCursor(false);
@@ -4928,7 +6530,8 @@ class TreeInstance implements SceneInstance {
     const pts = this.returnPts!;
     this.computeSantaArrivalPath();
     const L = this.santaLand!;
-    const jump = !this.ph.arrive || reducedMotion;
+    // 返场属于阶段五的动画：除减少动态外都照常从左上角滑入（不因阶段二关闭而跳过）
+    const jump = reducedMotion;
     mat.uniforms.uScale.value = SANTA_SCALE * SANTA_PX2W;
     mat.uniforms.uGlow.value = jump ? 1 : 0;
     grp.scale.setScalar(SANTA_SCALE * SANTA_PX2W);
@@ -4939,7 +6542,7 @@ class TreeInstance implements SceneInstance {
     this.returnLanded = jump;
     this.returnPool = jump ? 1 : 0;
     this.returnBubbleOn = true;
-    this.returnBubbleT = 0;
+    this.returnLine = 0;
     this.returnHoldT = 0;
     if (jump) {
       pts[pts.length - 1].visible = true;
@@ -4957,8 +6560,11 @@ class TreeInstance implements SceneInstance {
     const mat = this.gameMat;
     if (!pts || !mat) return;
     const jump = reducedMotion;
-    this.gameT = jump ? SANTA_GAME_CLIP : 0;
+    this.dismissGameDialog();
+    this.dismissRedeemShop();
+    this.gameT = jump ? SANTA_GAME_CLIP + SANTA_GAME_LOOP_DT : 0;
     this.gameFadeT = jump ? 1 : 0;
+    this.gameTalkStage = jump ? 'done' : 'none';
     const cur = jump ? pts.length - 1 : 0;
     for (let i = 0; i < pts.length; i++) pts[i].visible = i === cur;
     mat.uniforms.uScale.value = this.santaGroup.scale.x;
@@ -4968,6 +6574,10 @@ class TreeInstance implements SceneInstance {
       if (this.returnPts) for (const p of this.returnPts) p.visible = false;
       if (this.returnMat) this.returnMat.uniforms.uGlow.value = 0;
       mat.uniforms.uGlow.value = 0.97 + 0.05 * Math.sin(this.t * 1.9);
+      // 减少动态跳过游戏前对话：阶段六开启则直接进入保护礼盒小游戏（保留 tree10 完整开场提示）；
+      // 阶段六关闭则直接进入阶段七（收尾/离场）
+      if (this.ph.game) this.beginStage6Game();
+      else this.enterEndingPhase();
     } else if (this.returnPts) {
       // 交叉淡化期间保留返场站定末帧，与游戏首帧重叠过渡
       for (let i = 0; i < this.returnPts.length; i++) {
@@ -5001,10 +6611,27 @@ class TreeInstance implements SceneInstance {
       }
       return;
     }
-    this.gameT += dt;
+    if (this.gameTalkStage === 'none') {
+      const next = this.gameT + dt;
+      if (next >= SANTA_GAME_TALK_T) {
+        this.gameT = SANTA_GAME_TALK_T;
+        this.openRedeemTalk();
+      } else {
+        this.gameT = next;
+      }
+    } else if (!reducedMotion && this.gameOn && this.phase !== 'intro' && !this.ending && this.gameMode !== 'golf') {
+      // 3-2-1 倒计时起接播 5.15s→7.10s 的施法段，保护礼盒随后进入末两帧挥手循环；
+      // 圣诞高尔夫不播施法段（期间会侧身），全程定格在面向镜头的 5.15s 帧，也不做循环动画
+      this.gameT += dt;
+    }
     const gt = this.gameT;
     let cur: number;
-    if (gt >= SANTA_GAME_CLIP) {
+    if (this.gameMode === 'golf' && this.gameOn) {
+      // 高尔夫游玩期间始终定格在面向镜头的 5.15s 帧（frame_039）：不侧身、不循环播放
+      const talkIdx = SANTA_GAME_T.indexOf(SANTA_GAME_TALK_T);
+      cur = talkIdx >= 0 ? Math.min(talkIdx, pts.length - 1) : pts.length - 1;
+    } else if (gt >= SANTA_GAME_CLIP) {
+      // 保护礼盒末两帧交替做挥手循环
       cur = pts.length - 2 + (Math.floor((gt - SANTA_GAME_CLIP) / SANTA_GAME_LOOP_DT) % 2);
     } else {
       cur = pts.length - 1;
@@ -5016,19 +6643,2449 @@ class TreeInstance implements SceneInstance {
       }
     }
     for (let i = 0; i < pts.length; i++) pts[i].visible = i === cur;
-    mat.uniforms.uGlow.value = gt >= SANTA_GAME_CLIP ? breathe : 1;
+    mat.uniforms.uGlow.value = gt >= SANTA_GAME_CLIP || (this.gameMode === 'golf' && this.gameOn) ? breathe : 1;
+  }
+
+  private dismissGameDialog(): void {
+    this.gameDialog?.close();
+    this.gameDialog = undefined;
+  }
+
+  private dismissRedeemShop(): void {
+    const h = this.redeemShop;
+    this.redeemShop = undefined;
+    h?.dispose();
+  }
+
+  private updateGameDialogAnchor(): void {
+    const h = this.gameDialog;
+    const g = this.santaGroup;
+    if (!h?.open || !g) return;
+    // 阶段七收尾对话锚在退场 0.55s 关键帧（frame_005）圣诞老人帽顶；阶段五游戏前对话仍锚游戏 5.15s 帧
+    const [ax, ay] = this.ending
+      ? SANTA_RETREAT_ANCHOR[Math.max(0, SANTA_RETREAT_T.indexOf(SANTA_RETREAT_HOLD_T))]
+      : SANTA_GAME_TALK_ANCHOR;
+    this.dialogAnchor.set(ax - SANTA_AX, SANTA_AY - ay + 14, 0);
+    g.updateWorldMatrix(true, false);
+    this.camera.updateMatrixWorld();
+    g.localToWorld(this.dialogAnchor);
+    this.dialogAnchor.project(this.camera);
+    h.setAnchor(
+      (this.dialogAnchor.x * 0.5 + 0.5) * window.innerWidth,
+      (-this.dialogAnchor.y * 0.5 + 0.5) * window.innerHeight,
+    );
+  }
+
+  /** 5.15s（frame_039）圣诞老人下车走到树左侧面向镜头：暂停并逐句弹出兑换对话 */
+  private openRedeemTalk(): void {
+    this.dismissGameDialog();
+    this.dismissRedeemShop();
+    this.gameTalkStage = 'redeem';
+    const h = showSantaTalkBubble(0.08);
+    this.gameDialog = h;
+    this.updateGameDialogAnchor();
+    const step = (i: number) => {
+      if (this.gameDialog !== h) return;
+      if (i < REDEEM_TALK_LINES.length - 1) {
+        h.setLine(REDEEM_TALK_LINES[i], () => step(i + 1));
+        return;
+      }
+      h.setLine(REDEEM_TALK_LINES[i], undefined, [
+        {
+          label: '要兑换',
+          dot: '#ffd98a',
+          onClick: () => {
+            if (this.gameDialog !== h) return;
+            this.dismissGameDialog();
+            this.openRedeemShop();
+          },
+        },
+        {
+          label: '先不兑换',
+          dot: '#8fb8a4',
+          onClick: () => {
+            if (this.gameDialog !== h) return;
+            this.startGameRulesTalk();
+          },
+        },
+      ]);
+    };
+    step(0);
+  }
+
+  /** 圣诞兑换商店：手动关闭后等同于「先不兑换」，继续第二段规则对话 */
+  private openRedeemShop(): void {
+    this.dismissRedeemShop();
+    this.gameTalkStage = 'redeem';
+    let handle: RedeemShopHandle | null = null;
+    handle = showRedeemShop(() => {
+      if (!handle || this.redeemShop !== handle) return;
+      this.redeemShop = undefined;
+      this.startGameRulesTalk();
+    });
+    this.redeemShop = handle;
+  }
+
+  /** 保护礼盒与圣诞高尔夫都已通关并拿齐奖励：与圣诞老人对话，自由选择本次要玩的小游戏 */
+  private startGameSelectTalk(): void {
+    this.dismissGameDialog();
+    this.dismissRedeemShop();
+    this.gameTalkStage = 'select';
+    const h = showSantaTalkBubble(0.08);
+    this.gameDialog = h;
+    this.updateGameDialogAnchor();
+    h.setLine('保护礼盒和圣诞高尔夫你都已经通关啦，今天想玩哪一个？', undefined, [
+      {
+        label: '保护礼盒',
+        dot: '#ffd98a',
+        onClick: () => {
+          if (this.gameDialog !== h) return;
+          this.gamePick = 'protect';
+          this.startGameRulesTalk();
+        },
+      },
+      {
+        label: '圣诞高尔夫',
+        dot: '#5fe3a1',
+        onClick: () => {
+          if (this.gameDialog !== h) return;
+          this.gamePick = 'golf';
+          this.startGameRulesTalk();
+        },
+      },
+    ]);
+  }
+
+  /** 第二段规则讲解与问答：普通玩家讲保护礼盒；已集齐「诞」「快」的玩家改讲圣诞高尔夫；
+   *  两游戏都已通关时先弹出小游戏选择对话，按玩家选择讲对应规则。
+   *  选「没有，请再讲一遍」时从各自规则段重播 */
+  private startGameRulesTalk(from = 0): void {
+    if (from === 0 && this.bothGamesCleared() && !this.gamePick) {
+      this.startGameSelectTalk();
+      return;
+    }
+    this.dismissGameDialog();
+    this.dismissRedeemShop();
+    this.gameTalkStage = 'rules';
+    const golf = this.gamePick ? this.gamePick === 'golf' : this.isGolfUnlocked();
+    const lines = golf ? GOLF_RULES_TALK_LINES : GAME_RULES_TALK_LINES;
+    const repeatFrom = golf ? GOLF_RULES_REPEAT_FROM : GAME_RULES_REPEAT_FROM;
+    // 两游戏都已通关后由玩家自由选择时（gamePick 由选择对话写入），跳过前几句客套和
+    // 报游戏名的开场（玩家早已通关，再说「难得过节换个新玩法」「游戏的名字叫做…」会违和），
+    // 直接从规则介绍的第一句开始；前两遍无法选择的流程仍从头播完整对话。
+    // 高尔夫从「我会先给你一个目标距离和误差范围…」开始，保护礼盒从「游戏开始后，我会控制圣诞树旋转…」开始。
+    const freeChoiceStart = this.gamePick !== null ? (golf ? 2 : 4) : 0;
+    const h = showSantaTalkBubble(0.08);
+    this.gameDialog = h;
+    this.updateGameDialogAnchor();
+    const step = (i: number) => {
+      if (this.gameDialog !== h) return;
+      if (i < lines.length - 1) {
+        h.setLine(lines[i], () => step(i + 1));
+        return;
+      }
+      h.setLine(lines[i], undefined, [
+        {
+          label: '没有，请再讲一遍',
+          dot: '#ffd98a',
+          onClick: () => {
+            if (this.gameDialog !== h) return;
+            step(repeatFrom);
+          },
+        },
+        {
+          label: '我听懂了，来开始吧！',
+          dot: '#5fe3a1',
+          onClick: () => {
+            if (this.gameDialog !== h) return;
+            this.finishGameTalk();
+          },
+        },
+      ]);
+    };
+    step(from === 0 ? freeChoiceStart : from);
+  }
+
+  private finishGameTalk(): void {
+    this.dismissGameDialog();
+    this.pureTalkActive = false;
+    this.gameTalkStage = 'done';
+    // 阶段六开启：弹「游戏开始」确认框开始小游戏；关闭：跳过游戏开始与两关小游戏，直接进入阶段七
+    if (this.ph.game) {
+      this.beginStage6Game();
+      return;
+    }
+    this.enterEndingPhase();
+  }
+
+  /* ---- 纯享模式：资产就绪后直接进入阶段八终态（停留最终画面，不弹完成确认框） ---- */
+
+  /** 纯享模式等圣诞老人帧与抛礼层数据就绪（或加载失败）后进入终态；只执行一次 */
+  private maybeEnterPureFinal(): void {
+    if (!this.pureMode || this.pureFinalDone || this.thumb) return;
+    // 玩家已从调参面板进入规则对话 / 小游戏：不再自动进入终态
+    if (this.gameOn || this.pureTalkActive) return;
+    if (!this.santaReady && !this.santaFailed) return;
+    if (!this.throwData && !this.throwFailed) return;
+    // 规则对话与游戏前站定帧要用返场追加层（gameData），一并等它就绪（或失败）
+    if (!this.gameData && !this.gameFailed) return;
+    this.pureFinalDone = true;
+    this.enterPureFinal();
+  }
+
+  /** 纯享调参面板：进入指定小游戏。从规则介绍对话开始（跳过客套与报游戏名的开场），
+   *  已在规则对话或小游戏中则先中止并回到纯享终态；游戏结束或点「进入纯享场景」都回纯享终态。 */
+  private startPureGame(mode: 'protect' | 'golf'): void {
+    if (!this.pureMode || this.thumb) return;
+    // 纯享终态尚未就绪（资产仍在加载）时先不开始
+    if (!this.pureFinalDone) return;
+    if (this.gameOn || this.pureTalkActive) this.returnToPureFromGame();
+    this.gamePick = mode;
+    // 离开终态，把圣诞老人摆到游戏前站定帧并建出游戏动画层；规则对话锚点按游戏站定帧计算
+    this.ending = false;
+    this.endingLeave = false;
+    this.endingPending = false;
+    this.exitPhaseDone = true;
+    this.pureTalkActive = true;
+    this.showGameStand();
+    this.startGameRulesTalk(0);
+  }
+
+  /** 纯享会话：中止规则对话或当前小游戏，收起所有游戏界面并回到纯享终态。
+   *  不走阶段七收尾剧情、不弹阶段八确认框、不推进阶段四轮次。 */
+  private returnToPureFromGame(): void {
+    if (!this.pureMode || this.thumb) return;
+    // 终态资产还没就绪时忽略（尚未产生游戏界面）
+    if (!this.pureFinalDone) return;
+    this.pureTalkActive = false;
+    this.dismissGameDialog();
+    this.dismissGameReward();
+    this.hideWinBanner();
+    this.dismissAccelBubble();
+    this.dismissGolfBubble();
+    if (this.overlay) this.overlay.style.display = 'none';
+    if (this.hud) this.hud.style.display = 'none';
+    if (this.startCount) {
+      this.startCount.style.display = 'none';
+      this.startCount.style.opacity = '0';
+    }
+    // 放弃可能正在坠落的悬挂礼盒，挂回树侧锚点
+    if (this.dropT >= 0) {
+      this.dropT = -1;
+      this.giftFade.value = 1;
+      this.giftPts.visible = false;
+      this.giftPts.quaternion.identity();
+      this.giftPts.scale.setScalar(1);
+      this.giftPts.position.set(0, -0.98, 0);
+      this.giftSwing.add(this.giftPts);
+      this.giftLine.visible = true;
+    }
+    // 收起高尔夫场地 / HUD / 落点，并把 gameMode 归回 protect
+    this.resetGolfForEnding();
+    this.gamePick = null;
+    this.ending = false;
+    this.endingLeave = false;
+    // 重新进入纯享终态：老人层收起、树恢复满雪静态礼盒与缓速自转
+    this.enterPureFinal();
+    this.exitPhaseDone = true;
+    // 面板切回纯享主面板
+    if (this.gamePanel) this.gamePanel.style.display = 'none';
+    if (this.gamePanelTip) this.gamePanelTip.style.display = 'none';
+    if (this.panel) this.panel.style.display = '';
+  }
+
+  /** 纯享模式终态：等同于阶段七跳过后的最终画面——无圣诞老人、满雪亮树、装饰礼盒遍布树身、
+   *  缓缓自转；pumpSanta 的 endingGifts 静态分支负责逐帧摆放装饰礼盒，故需先把老人舞台与
+   *  抛礼层按正常位置建好（老人层本身之后会被 retireSantaLayers 收起）。 */
+  private enterPureFinal(): void {
+    this.ending = true;
+    this.endingLeave = false;
+    this.pureTalkActive = false;
+    this.gameTalkStage = 'done';
+    if (this.santaData && this.throwData) {
+      if (!this.santaGroup) this.buildSantaStage(this.santaData);
+      this.computeSantaArrivalPath();
+      const k = SANTA_PX2W * SANTA_SCALE;
+      const g = this.santaGroup!;
+      g.scale.setScalar(k);
+      g.position.set(this.santaLand!.x, this.santaLand!.y, SANTA_Z);
+      g.visible = true;
+      this.santaMat!.uniforms.uScale.value = k;
+      if (!this.throwPts) this.buildThrowStage(this.throwData);
+      this.throwMat!.uniforms.uScale.value = k;
+    }
+    this.santaShown = true;
+    // 清理对话/游戏层、收起老人与雪橇各层，并恢复终态树景（满雪、装饰礼盒、缓速自转）
+    this.finishEndingSkipped();
+  }
+
+  /* ---- 阶段七 · 两关通关收尾与离场：收尾对话 → 兑换/道别 → 复用退场动画离场 ---- */
+
+  /** 进入阶段七（收尾与离场）：收起小游戏界面/对话，阶段七开启则定格在阶段四退场 0.55s 关键帧
+   * （frame_005）进入收尾对话与离场；阶段七关闭时跳过对话与离场动画，直接到彻底离场完成态
+   * （圣诞老人、雪橇驯鹿与树上礼盒全部收走，只剩亮树） */
+  private enterEndingPhase(): void {
+    if (this.thumb) return;
+    // 纯享会话的小游戏结束 / 放弃：直接回到纯享终态，不走阶段七收尾与离场
+    if (this.pureMode) {
+      this.returnToPureFromGame();
+      return;
+    }
+    if (this.ending || this.endingLeave) return;
+    // 已胜利关卡重玩失败后在结算框直接选「不玩了」：坠落的礼盒可能尚未淡完，先收起并挂回锚点
+    if (this.dropT >= 0) {
+      this.dropT = -1;
+      this.giftFade.value = 1;
+      this.giftPts.visible = false;
+      this.giftPts.quaternion.identity();
+      this.giftPts.scale.setScalar(1);
+      this.giftPts.position.set(0, -0.98, 0);
+      this.giftSwing.add(this.giftPts);
+      this.giftLine.visible = true;
+    }
+    // 高尔夫模式（或其它情况）收尾：收起高尔夫 HUD/落点/场地，礼物挂回树侧
+    this.resetGolfForEnding();
+    // 进入收尾离开小游戏：收起小游戏面板，恢复带阶段开关的原调参面板（阶段七仍可调节阶段开关）
+    if (this.panel) this.panel.style.display = '';
+    if (this.gamePanelTip) this.gamePanelTip.style.display = 'none';
+    if (!this.ph.ending) {
+      this.ending = true;
+      this.endingLeave = false;
+      this.endingLeaveT = 0;
+      this.hideWinBanner();
+      if (this.overlay) this.overlay.style.display = 'none';
+      if (this.hud) this.hud.style.display = 'none';
+      if (this.startCount) this.startCount.style.display = 'none';
+      if (this.gamePanel) this.gamePanel.style.display = 'none';
+      if (this.gamePanelTip) this.gamePanelTip.style.display = 'none';
+      this.finishEndingSkipped();
+      return;
+    }
+    if (!this.santaReady || !this.retreatData) {
+      // 资产尚未就绪：等 santaData / retreatData 加载回调 tryEnterEndingPhase 再进入
+      this.endingPending = true;
+      return;
+    }
+    this.endingPending = false;
+    this.ending = true;
+    this.endingLeave = false;
+    this.endingLeaveT = 0;
+
+    this.dismissSantaDialog();
+    this.dismissGameDialog();
+    this.dismissRedeemShop();
+    this.dismissAccelBubble();
+    this.dismissFarewell();
+    this.hideWinBanner();
+    this.hideTreeGiftsForGame();
+    this.magic = null;
+    this.castState = 'none';
+    this.castFadeT = 0;
+    if (this.overlay) this.overlay.style.display = 'none';
+    if (this.hud) this.hud.style.display = 'none';
+    if (this.startCount) this.startCount.style.display = 'none';
+    if (this.gamePanel) this.gamePanel.style.display = 'none';
+    if (this.gamePanelTip) this.gamePanelTip.style.display = 'none';
+
+    if (!this.santaGroup) this.buildSantaStage(this.santaData!);
+    this.computeSantaArrivalPath();
+    const sc = SANTA_SCALE;
+    const k = SANTA_PX2W * sc;
+    const g = this.santaGroup!;
+    g.scale.setScalar(k);
+    g.position.set(this.santaLand!.x, this.santaLand!.y, SANTA_Z);
+    g.visible = true;
+    this.santaMat!.uniforms.uScale.value = k;
+    this.santaMat!.uniforms.uGlow.value = 0;
+
+    // 复用通行流程的站定标记：pumpSanta 隐藏旧出场/抛礼/施法层，由退场层定格在 0.55s 关键帧
+    this.santaShown = true;
+    this.santaStage = 'stay';
+    this.santaT = SANTA_STOP_T;
+    this.santaLanded = true;
+    this.returnT = SANTA_STOP_T;
+    this.returnLanded = true;
+    this.returnPool = 0;
+    this.gameTalkStage = 'done';
+    if (!this.showEndingStand()) return;
+    // 阶段七一开始：圣诞树恢复到小游戏前（阶段五）的树态——满雪、装饰礼盒遍布树身（无互动礼盒）、缓缓自转
+    this.restoreEndingTreeState();
+    this.openEndingTalk();
+  }
+
+  /** 阶段七（含阶段七跳过）起始：把圣诞树恢复到小游戏前（阶段五）的树态——
+   *  满雪、6 只互动礼盒之外的装饰礼盒重新遍布树身（只作装饰，不可点击/无光束）、树上缓缓自转；
+   *  同时退出小游戏对旋转的接管并收起悬挂礼盒。装饰礼盒由 pumpSanta 的收尾分支逐帧摆放。 */
+  private restoreEndingTreeState(): void {
+    if (this.thumb) return;
+    this.uSnow.value = 1;
+    this.snowMaxHit = true;
+    this.snowGateT = this.t;
+    // 退出小游戏旋转控制：交还普通拖拽 + 缓速自转（不再冻结在胜利帧）
+    this.gameOn = false;
+    this.yawVel = 0;
+    this.dragHist.length = 0;
+    this.spinW = 0;
+    this.dragW = 0;
+    this.netSpeed = 0;
+    this.gaugeSpeed = 0;
+    this.gaugeSpeedMid = 0;
+    this.wasDown = false;
+    // 收起小游戏悬挂礼盒与"树上礼盒隐藏"标记
+    this.giftAnchor.visible = false;
+    this.treeGiftsHidden = false;
+    // 圣诞老人层时钟停在落地站定帧：tRel<0，不会露出抛礼人物层，只走收尾静态礼盒分支
+    this.santaStage = 'stay';
+    this.santaT = SANTA_STOP_T;
+    this.santaLanded = true;
+    if (this.throwGifts) {
+      for (const inst of this.throwGifts) {
+        if (this.interactiveKeys.has(inst.def.key)) {
+          if (inst.fx) {
+            inst.fx.group.visible = false;
+            inst.fx.beamMat.uniforms.uGlow.value = 0;
+          }
+          inst.pts.visible = false;
+          inst.mat.uniforms.uGlow.value = 0;
+          inst.shown = false;
+        }
+        inst.hitOk = false;
+        inst.hoverDist = Infinity;
+        inst.hover = 0;
+        inst.shakeLevel = 0;
+        inst.shakeAge = 99;
+      }
+    }
+    this.setGiftCursor(false);
+  }
+
+  /** 阶段五跳过（返场与游戏前对话）：直接把圣诞老人摆到游戏前站定帧（返场追加层 5.15s / frame_039），
+   * 收起树上互动礼盒；随后阶段六正常从「游戏开始」确认框开始 */
+  private showGameStand(): void {
+    const data = this.santaData;
+    if (this.santaFailed || !data) return;
+    this.dismissSantaDialog();
+    this.dismissGameDialog();
+    this.dismissRedeemShop();
+    this.dismissAccelBubble();
+    this.dismissFarewell();
+    this.magic = null;
+    this.castState = 'none';
+    this.castFadeT = 0;
+    this.hideTreeGiftsForGame();
+    if (!this.santaGroup) this.buildSantaStage(data);
+    this.computeSantaArrivalPath();
+    const sc = SANTA_SCALE;
+    const k = SANTA_PX2W * sc;
+    const g = this.santaGroup!;
+    g.scale.setScalar(k);
+    g.position.set(this.santaLand!.x, this.santaLand!.y, SANTA_Z);
+    g.visible = true;
+    this.santaMat!.uniforms.uScale.value = k;
+    this.santaMat!.uniforms.uGlow.value = 0;
+    this.santaShown = true;
+    this.santaStage = 'stay';
+    this.santaT = SANTA_STOP_T;
+    this.santaLanded = true;
+    this.returnT = SANTA_STOP_T;
+    this.returnLanded = true;
+    this.returnPool = 1;
+    this.santaDeparted = false;
+    this.retreatT = -1;
+    this.retreatPaused = false;
+    this.retreatHoldDone = false;
+    this.retreatSettledT = 0;
+    this.turnT = -1;
+    this.takeoffT = -1;
+    this.takeoffWaitT = 0;
+    if (this.castPts) for (const p of this.castPts) p.visible = false;
+    if (this.castMat) this.castMat.uniforms.uGlow.value = 0;
+    if (this.retreatPts) for (const p of this.retreatPts) p.visible = false;
+    if (this.turnPts) for (const p of this.turnPts) p.visible = false;
+    if (this.takeoffPts) for (const p of this.takeoffPts) p.visible = false;
+    if (this.returnGroup) this.returnGroup.visible = false;
+    if (this.returnPts) for (const p of this.returnPts) p.visible = false;
+    if (this.returnMat) this.returnMat.uniforms.uGlow.value = 0;
+    this.gameTalkStage = 'done';
+    if (this.gameData && !this.gamePts) this.buildGameStage(this.gameData);
+    if (this.gamePts && this.gameMat) {
+      this.gameMat.uniforms.uScale.value = k;
+      this.gameMat.uniforms.uGlow.value = 1;
+      // 减少动态与 startSantaGame 的跳到末段挥手帧保持一致；否则定格在游戏前 5.15s（frame_039）
+      this.gameT = reducedMotion ? SANTA_GAME_CLIP + SANTA_GAME_LOOP_DT : SANTA_GAME_TALK_T;
+      this.gameFadeT = 1;
+      let cur = this.gamePts.length - 1;
+      if (this.gameT < SANTA_GAME_CLIP) {
+        for (let i = 0; i < this.gamePts.length - 1; i++) {
+          if (this.gameT < SANTA_GAME_T[i + 1]) {
+            cur = i;
+            break;
+          }
+        }
+      }
+      for (let i = 0; i < this.gamePts.length; i++) this.gamePts[i].visible = i === cur;
+    }
+  }
+
+  /** 阶段七收尾定格：直接复用阶段四退场动画的 0.55s 关键帧（frame_005，圣诞老人站在雪橇旁面向镜头，
+   * 即原退场停住说「为了感谢你刚刚帮我照看圣诞树…」的那一帧），隐藏出场/抛礼/施法/游戏/返场各层；
+   * 对话结束后 startEndingLeave 从该帧继续播退场 0.55→2.6s → 转身 → 起飞撤离 */
+  private showEndingStand(): boolean {
+    const g = this.santaGroup;
+    if (!g || !this.retreatData) return false;
+    // 收尾定格帧要重新显示圣诞老人：清除离场态
+    this.santaDeparted = false;
+    if (!this.retreatPts) this.buildRetreatStage(this.retreatData);
+    if (this.turnData && !this.turnPts) this.buildTurnStage(this.turnData);
+    if (this.takeoffData && !this.takeoffPts) this.buildTakeoffStage(this.takeoffData);
+    // 阶段七收尾复用退场动画但不显示圣诞老人旁的礼物口袋（阶段七关闭时不滤）
+    if (this.ph.ending) this.stripRetreatSack();
+    const k = g.scale.x;
+    this.gameT = -1;
+    this.gameFadeT = 1;
+    if (this.gamePts) for (const p of this.gamePts) p.visible = false;
+    if (this.gameMat) this.gameMat.uniforms.uGlow.value = 0;
+    if (this.returnGroup) this.returnGroup.visible = false;
+    if (this.returnPts) for (const p of this.returnPts) p.visible = false;
+    if (this.returnMat) this.returnMat.uniforms.uGlow.value = 0;
+    if (this.santaPts) for (const p of this.santaPts) p.visible = false;
+    if (this.throwPts) for (const p of this.throwPts) p.visible = false;
+    if (this.castPts) for (const p of this.castPts) p.visible = false;
+    if (this.throwMat) this.throwMat.uniforms.uGlow.value = 0;
+    if (this.castMat) this.castMat.uniforms.uGlow.value = 0;
+    if (this.turnPts) for (const p of this.turnPts) p.visible = false;
+    if (this.takeoffPts) for (const p of this.takeoffPts) p.visible = false;
+    if (this.turnMat) this.turnMat.uniforms.uGlow.value = 0;
+    if (this.takeoffMat) this.takeoffMat.uniforms.uGlow.value = 0;
+    if (this.takeoffGroup) this.takeoffGroup.position.set(0, 0, 0);
+    this.dismissFarewell();
+    this.retreatT = SANTA_RETREAT_HOLD_T;
+    this.retreatPaused = true;
+    this.retreatHoldDone = true;
+    this.retreatSettledT = 0;
+    this.turnT = -1;
+    this.takeoffT = -1;
+    this.takeoffWaitT = 0;
+    const idx = Math.max(0, SANTA_RETREAT_T.indexOf(SANTA_RETREAT_HOLD_T));
+    if (this.retreatPts) {
+      for (let i = 0; i < this.retreatPts.length; i++) this.retreatPts[i].visible = i === idx;
+    }
+    if (this.retreatMat) {
+      this.retreatMat.uniforms.uScale.value = k;
+      this.retreatMat.uniforms.uGlow.value = 1;
+    }
+    return true;
+  }
+
+  /** 阶段七去袋：把退场层各帧几何里落在礼物口袋轮廓（含袋影，见 SANTA_RETREAT_SACK_RUNS）内的粒子滤掉。
+   *  直接从当前几何取点，兼容 applyTurnCut 已裁剪过的末帧；只重建内存几何、不改共享 bin，阶段四退场仍带口袋 */
+  private stripRetreatSack(): void {
+    if (this.retreatSackStripped) return;
+    this.retreatSackStripped = true;
+    if (!this.retreatPts) return;
+    for (const pt of this.retreatPts) {
+      const geo = pt.geometry;
+      const pa = geo.getAttribute('position') as THREE.BufferAttribute;
+      const ca = geo.getAttribute('aColor') as THREE.BufferAttribute;
+      const sa = geo.getAttribute('aSize') as THREE.BufferAttribute;
+      const n = pa.count;
+      const pos = new Float32Array(n * 3);
+      const col = new Float32Array(n * 3);
+      const siz = new Float32Array(n);
+      let m = 0;
+      for (let i = 0; i < n; i++) {
+        const ax = pa.getX(i);
+        const ay = pa.getY(i);
+        if (santaRetreatSackAt(ax + SANTA_AX, SANTA_AY - ay)) continue;
+        pos[m * 3] = ax;
+        pos[m * 3 + 1] = ay;
+        pos[m * 3 + 2] = pa.getZ(i);
+        col[m * 3] = ca.getX(i);
+        col[m * 3 + 1] = ca.getY(i);
+        col[m * 3 + 2] = ca.getZ(i);
+        siz[m] = sa.getX(i);
+        m++;
+      }
+      if (m === n) continue;
+      geo.setAttribute('position', new THREE.BufferAttribute(pos.subarray(0, m * 3), 3));
+      geo.setAttribute('aColor', new THREE.BufferAttribute(col.subarray(0, m * 3), 3));
+      geo.setAttribute('aSize', new THREE.BufferAttribute(siz.subarray(0, m), 1));
+    }
+  }
+
+  private openEndingTalk(): void {
+    this.dismissGameDialog();
+    this.dismissRedeemShop();
+    const h = showSantaTalkBubble(0.08);
+    this.gameDialog = h;
+    this.updateGameDialogAnchor();
+    const lines = this.endingWasGolf ? [GOLF_ENDING_LEAD_LINE, ...GAME_ENDING_LINES.slice(1)] : GAME_ENDING_LINES;
+    const step = (i: number) => {
+      if (this.gameDialog !== h || !this.ending) return;
+      if (i < lines.length - 1) {
+        h.setLine(lines[i], () => step(i + 1));
+        return;
+      }
+      h.setLine(lines[i], undefined, [
+        {
+          label: '要兑换',
+          dot: '#ffd98a',
+          onClick: () => {
+            if (this.gameDialog !== h || !this.ending) return;
+            this.dismissGameDialog();
+            this.openEndingRedeemShop();
+          },
+        },
+        {
+          label: '先不兑换',
+          dot: '#8fb8a4',
+          onClick: () => {
+            if (this.gameDialog !== h || !this.ending) return;
+            this.openEndingByeTalk();
+          },
+        },
+      ]);
+    };
+    step(0);
+  }
+
+  /** 收尾兑换商店：手动关闭页面（关闭按钮 / 点遮罩 / Esc / 收下礼物）等同不兑换，进入道别台词 */
+  private openEndingRedeemShop(): void {
+    this.dismissRedeemShop();
+    let handle: RedeemShopHandle | null = null;
+    handle = showRedeemShop(() => {
+      if (!handle || this.redeemShop !== handle || !this.ending) return;
+      this.redeemShop = undefined;
+      this.openEndingByeTalk();
+    });
+    this.redeemShop = handle;
+  }
+
+  private openEndingByeTalk(): void {
+    this.dismissGameDialog();
+    const h = showSantaTalkBubble(0.08);
+    this.gameDialog = h;
+    this.updateGameDialogAnchor();
+    h.setLine(GAME_ENDING_BYE_LINE, () => {
+      if (this.gameDialog !== h || !this.ending) return;
+      this.dismissGameDialog();
+      this.startEndingLeave();
+    });
+  }
+
+  /** 收尾离场：从已定格的退场 0.55s 关键帧继续播阶段四退场 0.55→2.6s → 转身 → 起飞撤离；
+   * 不再弹旧的两句退场台词与「拜拜」气泡（reduce motion 时直接收起画面） */
+  private startEndingLeave(): void {
+    if (!this.ending || this.endingLeave) return;
+    this.endingLeave = true;
+    this.endingLeaveT = 0;
+    this.dismissGameDialog();
+    this.dismissRedeemShop();
+    this.dismissAccelBubble();
+    this.dismissFarewell();
+    this.dismissSantaDialog();
+    const g = this.santaGroup;
+    if (g) {
+      // 补建退场/转身/起飞层（阶段七跳过小游戏时由 showEndingStand 已按需建好，这里兜底）
+      if (this.retreatData && !this.retreatPts) this.buildRetreatStage(this.retreatData);
+      if (this.turnData && !this.turnPts) this.buildTurnStage(this.turnData);
+      if (this.takeoffData && !this.takeoffPts) this.buildTakeoffStage(this.takeoffData);
+      const k = g.scale.x;
+      if (this.retreatMat) this.retreatMat.uniforms.uScale.value = k;
+      if (this.turnMat) this.turnMat.uniforms.uScale.value = k;
+      if (this.takeoffMat) this.takeoffMat.uniforms.uScale.value = k;
+      if (this.takeoffGroup) this.takeoffGroup.position.set(0, 0, 0);
+    }
+    if (reducedMotion) {
+      if (this.retreatPts) for (const p of this.retreatPts) p.visible = false;
+      if (this.retreatMat) this.retreatMat.uniforms.uGlow.value = 0;
+      if (this.turnPts) for (const p of this.turnPts) p.visible = false;
+      if (this.turnMat) this.turnMat.uniforms.uGlow.value = 0;
+      if (this.takeoffPts) for (const p of this.takeoffPts) p.visible = false;
+      if (this.takeoffMat) this.takeoffMat.uniforms.uGlow.value = 0;
+      this.endingLeaveT = SANTA_XFADE;
+      return;
+    }
+    // 从 0.55s 关键帧原地继续播（不回到 0 重播、不触发旧对白）
+    this.retreatT = Math.max(this.retreatT, SANTA_RETREAT_HOLD_T);
+    this.retreatPaused = false;
+    this.retreatHoldDone = true;
+    this.retreatSettledT = 0;
+    this.turnT = -1;
+    this.takeoffT = -1;
+    this.takeoffWaitT = 0;
+  }
+
+  /* ---- 阶段八 · 流程完成提示：确认是否退出回画廊 ---- */
+
+  /** 阶段八触发：阶段七结束（圣诞老人彻底离场）或阶段七被跳过时进入。
+   *  阶段八开启则弹出系统确认框；关闭则跳过提示，直接停留在最终场景 */
+  private maybeEnterExitPhase(): void {
+    if (this.exitPhaseDone || !this.ending || this.thumb) return;
+    // 纯享模式：直接视为阶段八已结束且默认选「否」（不弹完成提示框，也不推进阶段四轮次）
+    if (this.pureMode) {
+      this.exitPhaseDone = true;
+      return;
+    }
+    if (this.ph.ending) {
+      if (!this.endingLeave) return;
+      if (reducedMotion) {
+        if (this.endingLeaveT < SANTA_XFADE) return;
+      } else if (this.takeoffT < SANTA_TAKEOFF_MOVE_T0 + SANTA_TAKEOFF_MOVE_T) {
+        return;
+      }
+    }
+    this.exitPhaseDone = true;
+    // 完整通关一次：推进阶段四互动礼盒到下一轮（重进场景后生效；第 3 轮后重新洗牌循环）
+    advancePhase4Round();
+    if (!this.ph.exit) return;
+    this.showExitConfirm();
+  }
+
+  /** 阶段八系统弹框：恭喜完成流程，选「是」返回画廊，选「否」留在最终场景 */
+  private showExitConfirm(): void {
+    if (!this.exitDialog) {
+      const ov = document.createElement('div');
+      ov.style.cssText =
+        'position:fixed;inset:0;z-index:90;display:none;align-items:center;justify-content:center;' +
+        'background:rgba(3,10,8,.55);';
+      ov.addEventListener('pointerdown', (e) => e.stopPropagation());
+      ov.addEventListener('pointermove', (e) => e.stopPropagation());
+      const card = document.createElement('div');
+      card.style.cssText =
+        'min-width:280px;max-width:min(420px,calc(100vw - 32px));padding:26px 32px 22px;border-radius:18px;' +
+        'background:rgba(13,25,21,.96);border:1px solid rgba(95,227,161,.4);box-shadow:0 18px 60px rgba(0,0,0,.55);' +
+        'text-align:center;color:#e2f4eb;';
+      const msg = document.createElement('div');
+      msg.textContent = '恭喜你！已完成本次流程，是否退出？';
+      msg.style.cssText = 'font-size:17px;line-height:1.6;letter-spacing:.04em;color:#e2f4eb;';
+      const actions = document.createElement('div');
+      actions.style.cssText = 'margin-top:20px;display:flex;align-items:center;justify-content:center;gap:12px;';
+      const mk = (text: string, primary: boolean, onClick: () => void): HTMLButtonElement => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.textContent = text;
+        b.style.cssText = primary
+          ? 'min-width:76px;padding:8px 26px;border-radius:999px;border:1px solid rgba(95,227,161,.7);' +
+            'background:rgba(95,227,161,.18);color:#d6ffe9;font-size:13px;letter-spacing:.08em;cursor:pointer;font-family:inherit;'
+          : 'min-width:76px;padding:8px 26px;border-radius:999px;border:1px solid rgba(226,244,235,.32);' +
+            'background:rgba(255,255,255,.05);color:#d9e8e0;font-size:13px;letter-spacing:.08em;cursor:pointer;font-family:inherit;';
+        b.addEventListener('click', onClick);
+        return b;
+      };
+      actions.append(
+        mk('是', true, () => {
+          this.hideExitConfirm();
+          goGallery();
+        }),
+        mk('否', false, () => this.hideExitConfirm()),
+      );
+      card.append(msg, actions);
+      ov.appendChild(card);
+      document.body.appendChild(ov);
+      this.exitDialog = ov;
+    }
+    this.exitDialog.style.display = 'flex';
+  }
+
+  private hideExitConfirm(): void {
+    if (this.exitDialog) this.exitDialog.style.display = 'none';
+  }
+
+  /* ==================== 插入自 tree10 的「保护礼盒」小游戏 ==================== */
+
+  /** 是否已获得圣诞徽章「诞」「快」（集齐后阶段六改玩圣诞高尔夫）。
+   *  跨作品判定：tree13 复制自 tree12，之前已在 tree12 赢得的徽章同样算数，不必在 tree13 重赢一遍 */
+  private isGolfUnlocked(): boolean {
+    return hasGiftInAnyWork('badge-dan') && hasGiftInAnyWork('badge-kuai');
+  }
+
+  /** 保护礼盒两关（诞、快）与圣诞高尔夫两关（乐、闫）都已通关拿齐奖励：阶段六可由玩家自由选择小游戏 */
+  private bothGamesCleared(): boolean {
+    return this.isGolfUnlocked() && hasGiftInAnyWork('badge-le') && hasGiftInAnyWork('art-yan');
+  }
+
+  /** 规则问答选「我听懂了，来开始吧！」（或减少动态跳过对话）后接管场景：
+   * 隐藏 tree13 调参面板、显示悬挂礼盒与游戏 HUD/调参面板；
+   * 本次选择（若两游戏都已通关）优先；否则已获「诞」「快」进入圣诞高尔夫，还没拿齐则保护礼盒 */
+  private beginStage6Game(): void {
+    if (this.gameOn || this.thumb) return;
+    this.gameOn = true;
+    this.gameMode = this.gamePick ?? (this.isGolfUnlocked() ? 'golf' : 'protect');
+    this.levelIdx = 0;
+    this.gp = levelParams(0);
+    this.rewardGiven.fill(false);
+    this.levelWonOnce.fill(false);
+    Object.assign(this.golfCfg, GOLF_DEFAULT);
+    this.pureTalkActive = false;
+    if (this.panel) this.panel.style.display = 'none';
+    if (this.panelTip) this.panelTip.style.display = 'none';
+    // 小游戏开始树重置为无积雪，后续在游戏过程中按正常积雪节奏重新积上
+    this.uSnow.value = 0;
+    this.snowMaxHit = false;
+    this.snowGateT = this.t;
+    this.hideTreeGiftsForGame();
+    this.giftAnchor.visible = true;
+    if (!this.hud) this.buildGameUi();
+    // 小游戏调参面板只在纯享会话显示；普通流程不构建任何调参面板
+    if (this.pureMode) {
+      if (this.gamePanel && this.gamePanelMode !== this.gameMode) {
+        this.gamePanel.remove();
+        this.gamePanelTip?.remove();
+        this.gamePanel = undefined;
+        this.gamePanelTitle = undefined;
+        this.gamePanelTip = undefined;
+        this.gamePanelRead = undefined;
+        this.gamePanelSliders = [];
+        this.gamePanelMode = null;
+      }
+      if (!this.gamePanel) {
+        this.buildGamePanel();
+        this.gamePanelMode = this.gameMode;
+      }
+      if (this.gamePanel) this.gamePanel.style.display = '';
+      if (this.gamePanelTip) this.gamePanelTip.style.display = 'none';
+    }
+    if (this.gameMode === 'golf') {
+      if (this.hud) this.hud.style.display = 'none';
+      if (this.startCount) this.startCount.style.display = 'none';
+      this.buildGolfHud();
+      this.ensureGolfStage();
+      // 每次进入阶段六重置赛道长度与镜头，避免沿用上一轮的延长/平移
+      this.golfRange = GOLF_MIN_RANGE;
+      this.golfPanX = GOLF_BASE_CENTER_X;
+      this.golfPanGoal = GOLF_BASE_CENTER_X;
+      if (this.golfGroup) this.golfGroup.visible = true;
+      if (this.golfLabelLayer) this.golfLabelLayer.style.display = 'block';
+      this.syncLevelUi();
+      this.startGolfRound(true);
+      return;
+    }
+    if (this.hud) this.hud.style.display = '';
+    if (this.golfHud) this.golfHud.style.display = 'none';
+    if (this.golfGroup) this.golfGroup.visible = false;
+    if (this.golfLabelLayer) this.golfLabelLayer.style.display = 'none';
+    this.syncLevelUi();
+    this.restartGame(true);
+  }
+
+  /** 切到 tree10 的树上状态：隐藏圣诞老人抛到树上的所有礼盒（含互动礼盒与光束），
+   * 只保留小游戏的单只悬挂粒子礼盒；树/雪的换色主题不动，自然继承前面的选择 */
+  /** 进入第 2 档加速：圣诞老人弹出非阻塞气泡，锚点沿用对白的头顶点 */
+  private openAccelBubble(): void {
+    this.dismissAccelBubble();
+    this.accelBubble = showSantaFarewell(GAME_ACCEL_MSG);
+    this.accelT = 0;
+  }
+
+  private dismissAccelBubble(): void {
+    this.accelBubble?.close();
+    this.accelBubble = undefined;
+    this.accelT = -1;
+  }
+
+  private updateAccelBubble(dt: number): void {
+    const h = this.accelBubble;
+    const g = this.santaGroup;
+    if (!h || !g) return;
+    this.accelT += dt;
+    const end = GAME_ACCEL_HOLD + GAME_ACCEL_OUT;
+    if (this.accelT >= end) {
+      this.dismissAccelBubble();
+      return;
+    }
+    const a = Math.min(1, this.accelT / GAME_ACCEL_IN) * (1 - smooth(GAME_ACCEL_HOLD, end, this.accelT));
+    const [ax, ay] = SANTA_GAME_TALK_ANCHOR;
+    this.dialogAnchor.set(ax - SANTA_AX, SANTA_AY - ay + 14, 0);
+    g.updateWorldMatrix(true, false);
+    this.camera.updateMatrixWorld();
+    g.localToWorld(this.dialogAnchor);
+    this.dialogAnchor.project(this.camera);
+    h.update(
+      (this.dialogAnchor.x * 0.5 + 0.5) * window.innerWidth,
+      (-this.dialogAnchor.y * 0.5 + 0.5) * window.innerHeight,
+      a,
+    );
+  }
+
+  /* ==================== 圣诞高尔夫（已获得「诞」「快」后再次进入阶段六） ==================== */
+
+  /** 高尔夫专用相机权重：进入高尔夫时平滑切到拉远侧视（树在左、击球道在右），退出时平滑回到原镜头 */
+  private applyGolfCamera(dt: number, aspect: number, baseZ: number): void {
+    const wantGolf = this.gameOn && this.gameMode === 'golf';
+    const k = 1 - Math.exp(-dt * (wantGolf ? 2.4 : 3.2));
+    this.golfCamW += ((wantGolf ? 1 : 0) - this.golfCamW) * k;
+    // 镜头不缩放：固定视野半宽与镜头距离，只沿击球道方向平移
+    // 飞行期间镜头紧跟礼盒（由礼盒当前 x 直接驱动，见下方），其余阶段平滑趋近 golfPanGoal
+    if (wantGolf && this.phase === 'flying') {
+      const t = Math.min(1, this.golfFlyT / Math.max(1e-4, this.golfFlyDur));
+      const giftX = this.golfFlyFrom.x + (this.golfFlyToX - this.golfFlyFrom.x) * t;
+      // 礼盒越过画面右侧跟随线（中心右 GOLF_FOLLOW_OFFSET）后，镜头才按礼盒当前 x 同步右移：
+      // 礼盒始终停在跟随线处、与镜头同一帧到达落点，镜头不会先飞过去等礼盒
+      const follow = Math.max(this.golfFlyPanMin, giftX - GOLF_FOLLOW_OFFSET);
+      if (this.golfPanX <= follow) {
+        this.golfPanX = follow;
+      } else {
+        // 仅在上一杆落点取景更靠右且尚未回位时才会出现：平滑退回本杆跟随位置
+        this.golfPanX += (follow - this.golfPanX) * (1 - Math.exp(-dt * 4.2));
+      }
+    } else {
+      this.golfPanX += (this.golfPanGoal - this.golfPanX) * (1 - Math.exp(-dt * (wantGolf ? 3.6 : 4.2)));
+    }
+    if (this.golfCamW < 0.001) {
+      this.golfCamW = 0;
+      if (!wantGolf) return;
+    }
+    const w = smooth(0, 1, Math.max(0, Math.min(1, this.golfCamW)));
+    // 取景距离固定按 30 米基准视野计算（与原来一致），中心随 golfPanX 平移
+    const centerX = this.golfPanX;
+    const tanHalf = Math.tan(((this.camera.fov * 0.5) * Math.PI) / 180);
+    const golfZ = Math.max(GOLF_VIEW_MIN_Z, GOLF_VIEW_HALF_W / Math.max(0.3, tanHalf * Math.max(aspect, 0.4)));
+    const px = this.camera.position.x;
+    const py = this.camera.position.y;
+    this.camera.position.set(
+      px + (centerX - px) * w,
+      py + (GOLF_CAM_Y - py) * w,
+      baseZ + (golfZ - baseZ) * w,
+    );
+    this.camera.lookAt(
+      this.lookAtBase.x + (centerX - this.lookAtBase.x) * w,
+      this.lookAtBase.y + (GOLF_LOOK_Y - this.lookAtBase.y) * w,
+      this.lookAtBase.z * (1 - w),
+    );
+    this.uRef.value = baseZ + (golfZ - baseZ) * w;
+  }
+
+  /** 松手角速度 → 落点距离（米）：power × |ω|^0.75，0 转速时取下限 GOLF_MIN_DIST；
+   *  发射、HUD「预计飞」与调参面板读数全部共用这一条换算 */
+  private golfDistance(omega: number): number {
+    return Math.max(GOLF_MIN_DIST, Math.pow(Math.abs(omega), GOLF_POWER_GAMMA) * this.golfCfg.power);
+  }
+
+  /** 松手力度：取最近 GOLF_SPEED_SMOOTH 秒内角速度绝对值的加权平均（避免松手帧 dx=0 误判为 0） */
+  private golfReleaseOmega(): number {
+    let sum = 0;
+    let span = 0;
+    for (const h of this.golfHist) {
+      sum += Math.abs(h.w) * h.dt;
+      span += h.dt;
+    }
+    return span > 0 ? sum / span : 0;
+  }
+
+  /** 每杆随机抽取目标距离（整数米）；容差按当前关卡固定（第 1 关 ±2 米、第 2 关 ±1 米） */
+  private pickGolfTarget(): void {
+    const c = this.golfCfg;
+    const lo = Math.min(c.minTarget, c.maxTarget);
+    const hi = Math.max(c.minTarget, c.maxTarget);
+    const ri = (a: number, b: number) => Math.max(a, Math.min(b, Math.round(a + Math.random() * (b - a))));
+    this.golfTarget = ri(lo, hi);
+    const lv = GOLF_LEVELS[Math.min(Math.max(this.levelIdx, 0), GOLF_LEVELS.length - 1)];
+    this.golfTol = lv.tol;
+    this.golfActual = 0;
+  }
+
+  private resetGolfGift(): void {
+    if (!this.giftPts) return;
+    this.giftFade.value = 1;
+    this.giftGlow.value = 1;
+    this.giftPts.visible = true;
+    this.giftPts.position.set(0, -0.98, 0);
+    this.giftPts.quaternion.identity();
+    this.giftPts.scale.setScalar(1);
+    if (this.giftPts.parent !== this.giftSwing) this.giftSwing.add(this.giftPts);
+    this.giftLine.visible = false;
+    this.giftSwing.quaternion.identity();
+  }
+
+  /** 按当前目标 / 容差摆放草地上的目标区（绿色带）、目标中线（金色） */
+  private applyGolfTarget(): void {
+    const w = GOLF_WORLD_PER_M;
+    if (this.golfZone) {
+      this.golfZone.position.x = this.golfTarget * w;
+      this.golfZone.scale.set(this.golfTol * 2 * w, 3.0, 1);
+    }
+    if (this.golfZoneCore) {
+      this.golfZoneCore.position.x = this.golfTarget * w;
+      this.golfZoneCore.scale.set(0.08, 3.14, 1);
+    }
+    if (this.golfMark) this.golfMark.visible = false;
+  }
+
+  /** 开始一杆：重新抽取目标/容差、复位礼物与所有输入状态；showIntro=true 时先弹圣诞老人报目标的确认框 */
+  private startGolfRound(showIntro: boolean): void {
+    this.dismissGameReward();
+    this.hideWinBanner();
+    this.dismissAccelBubble();
+    this.dismissGolfBubble();
+    this.accelCue = false;
+    this.pickGolfTarget();
+    // 赛道至少覆盖目标区间（目标 + 容差）；瞄准时若目标区超出右侧视野，镜头右移保证目标区完整可见（比例不变）
+    this.golfRange = golfCeil5(this.golfTarget + this.golfTol);
+    this.applyGolfRange();
+    this.golfPanGoal = Math.max(
+      GOLF_BASE_CENTER_X,
+      (this.golfTarget + this.golfTol) * GOLF_WORLD_PER_M + GOLF_AIM_MARGIN - GOLF_VIEW_HALF_W,
+    );
+    this.golfFlyT = 0;
+    this.golfResultT = 0;
+    this.golfResultShown = false;
+    this.golfWon = false;
+    this.yawVel = 0;
+    this.wasDown = false;
+    this.golfHist.length = 0;
+    this.dragHist.length = 0;
+    this.spinW = 0;
+    this.dragW = 0;
+    this.netSpeed = 0;
+    this.gaugeSpeed = 0;
+    this.gaugeSpeedMid = 0;
+    this.surviveT = 0;
+    this.dangerT = 0;
+    this.dropT = -1;
+    this.pitchTarget = 0;
+    this.resetGolfGift();
+    this.applyGolfTarget();
+    if (this.overlay) this.overlay.style.display = 'none';
+    this.phase = showIntro ? 'intro' : 'playing';
+    if (showIntro) this.showGolfIntro();
+    else this.beginGolfAim();
+    this.updateGolfUi();
+  }
+
+  private showGolfIntro(): void {
+    this.phase = 'intro';
+    this.showOverlay(
+      `圣诞高尔夫 · 第 ${this.levelIdx + 1} / ${GOLF_LEVELS.length} 关`,
+      '请根据要求将礼物甩出到指定距离',
+      true,
+      '开始这一杆',
+      () => {
+        if (this.phase !== 'intro') return;
+        if (this.overlay) this.overlay.style.display = 'none';
+        this.beginGolfAim();
+      },
+    );
+  }
+
+  private beginGolfAim(): void {
+    this.phase = 'playing';
+    this.golfResultT = 0;
+    this.golfResultShown = false;
+    this.openGolfBubble(`这一杆打到 ${this.golfTarget} 米，允许误差 ±${this.golfTol} 米！`);
+    this.updateGolfUi();
+  }
+
+  private openGolfBubble(text: string): void {
+    this.dismissGolfBubble();
+    this.golfBubble = showSantaFarewell(text);
+    this.golfBubbleT = 0;
+  }
+
+  private dismissGolfBubble(): void {
+    const h = this.golfBubble;
+    this.golfBubble = undefined;
+    this.golfBubbleT = -1;
+    h?.close();
+  }
+
+  private updateGolfBubble(dt: number): void {
+    const h = this.golfBubble;
+    const g = this.santaGroup;
+    if (!h || !g) return;
+    this.golfBubbleT += dt;
+    const fade = Math.min(1, this.golfBubbleT / 0.25) * (1 - smooth(4.2, 4.8, this.golfBubbleT));
+    if (this.golfBubbleT >= 4.8) {
+      this.dismissGolfBubble();
+      return;
+    }
+    const [ax, ay] = SANTA_GAME_TALK_ANCHOR;
+    this.dialogAnchor.set(ax - SANTA_AX, SANTA_AY - ay + 14, 0);
+    g.updateWorldMatrix(true, false);
+    this.camera.updateMatrixWorld();
+    g.localToWorld(this.dialogAnchor);
+    this.dialogAnchor.project(this.camera);
+    h.update(
+      (this.dialogAnchor.x * 0.5 + 0.5) * window.innerWidth,
+      (-this.dialogAnchor.y * 0.5 + 0.5) * window.innerHeight,
+      Math.max(0, fade),
+    );
+  }
+
+  /** 松手发射：|ω| 越大飞得越远（距离不设上限）；抛物落点固定为 x = 距离 × 比例，y 为地面，落点 z 回到击球道中线 */
+  private launchGolf(omega: number): void {
+    const dist = this.golfDistance(omega);
+    this.golfActual = dist;
+    this.golfFlyToX = dist * GOLF_WORLD_PER_M;
+    // 击球距离不设上限：比例不变、不缩小场景；落点超出当前赛道时先延长赛道与刻度。
+    // 镜头不提前飞向落点：只记录飞行起点取景（瞄准停稳处）与落点取景（落点停在画面中心右侧
+    // GOLF_FOLLOW_OFFSET 处），飞行期间由 applyGolfCamera 按礼盒当前位置同步平移，礼盒到哪镜头跟到哪
+    const need = golfCeil5(dist);
+    if (need > this.golfRange) {
+      this.golfRange = need;
+      this.applyGolfRange();
+    }
+    this.golfFlyPanMin = this.golfPanGoal;
+    this.golfPanGoal = Math.max(this.golfFlyPanMin, this.golfFlyToX - GOLF_FOLLOW_OFFSET);
+    // 飞行时长与弧度按 30 米基准换算：30 米以内与之前一致，更远飞得更高更久一些（上限 1.5 倍）
+    const ratio = Math.min(1.5, dist / GOLF_MIN_RANGE);
+    this.golfFlyT = 0;
+    this.golfFlyDur = 0.72 + ratio * 0.72;
+    this.golfFlyArc = 1.1 + ratio * 1.5;
+    this.golfResultT = 0;
+    this.golfResultShown = false;
+    this.dismissGolfBubble();
+    this.giftLine.visible = false;
+    this.giftPts.updateWorldMatrix(true, false);
+    this.giftPts.matrixWorld.decompose(this.golfTmpPos, this.golfTmpQuat, this.golfTmpScale);
+    this.scene.add(this.giftPts);
+    this.giftPts.position.copy(this.golfTmpPos);
+    this.giftPts.quaternion.copy(this.golfTmpQuat);
+    this.giftPts.scale.copy(this.golfTmpScale);
+    this.golfFlyFrom.copy(this.golfTmpPos);
+    this.giftPts.visible = true;
+    this.giftGlow.value = 1.35;
+    this.phase = 'flying';
+    this.updateGolfUi();
+  }
+
+  /** 高尔夫逐帧：推进礼物抛物线飞行 / 落地判定 / 结算框 / 落点标记 / 气泡与 HUD */
+  private updateGolf(dt: number): void {
+    this.updateGolfBubble(dt);
+    if (this.phase === 'flying') {
+      this.golfFlyT += dt;
+      const t = Math.min(1, this.golfFlyT / this.golfFlyDur);
+      const endY = GOLF_GROUND_Y + 0.22;
+      const x = this.golfFlyFrom.x + (this.golfFlyToX - this.golfFlyFrom.x) * t;
+      const z = this.golfFlyFrom.z * (1 - t);
+      const baseY = this.golfFlyFrom.y + (endY - this.golfFlyFrom.y) * t;
+      this.giftPts.position.set(x, baseY + Math.sin(Math.PI * t) * this.golfFlyArc, z);
+      this.giftGlow.value = 1.25 + 0.45 * Math.sin(Math.PI * t);
+      if (t >= 1) this.finishGolfShot();
+    } else if (this.phase === 'playing') {
+      // 待击球：礼物安静挂在树侧，不随转速甩平
+      this.giftSwing.quaternion.identity();
+      this.giftGlow.value = 1 + Math.min(0.5, Math.abs(this.spinW) * 0.08);
+    } else if (this.phase === 'won' || this.phase === 'lost') {
+      this.golfResultT += dt;
+      if (this.golfMark) {
+        const s = 1 + Math.sin(Math.min(1, this.golfResultT / 0.45) * Math.PI) * 0.4;
+        this.golfMark.scale.setScalar(s);
+      }
+      if (!this.golfResultShown && this.golfResultT >= 0.55) this.showGolfResult();
+    }
+    this.updateGolfUi();
+    if (this.golfGroup?.visible) this.updateGolfLabels();
+  }
+
+  private finishGolfShot(): void {
+    if (this.phase !== 'flying') return;
+    const diff = this.golfActual - this.golfTarget;
+    this.golfWon = Math.abs(diff) <= this.golfTol + 1e-6;
+    this.golfResultT = 0;
+    this.golfResultShown = false;
+    this.phase = this.golfWon ? 'won' : 'lost';
+    // 礼盒落地同一帧把镜头同步到落点取景（飞行中镜头由礼盒位置驱动，二者同时到达）
+    this.golfPanX = Math.max(this.golfPanX, this.golfPanGoal);
+    this.yawVel = 0;
+    this.spinW = 0;
+    this.dragW = 0;
+    this.netSpeed = 0;
+    if (this.golfMark) {
+      const mat = this.golfMark.material as THREE.MeshBasicMaterial;
+      mat.color.setHex(this.golfWon ? 0xffd45c : 0xff6b6b);
+      this.golfMark.position.set(this.golfFlyToX, GOLF_GROUND_Y + 0.03, 0);
+      this.golfMark.scale.setScalar(1);
+      this.golfMark.visible = true;
+    }
+    if (this.golfWon) {
+      this.levelWonOnce[this.levelIdx] = true;
+      // 胜利彩蛋：复用保护礼盒的星冠炸开表现
+      this.starCondForced = false;
+      this.starHoldScattered = false;
+      this.starArriveBurstPending = false;
+      this.starBurstT = -1;
+      this.starCondDone = true;
+      this.starCond = 1;
+      this.animateStarBurst(false);
+    }
+  }
+
+  private showGolfReward(done: () => void): void {
+    this.dismissGameReward();
+    const gift = GOLF_WIN_GIFTS[Math.min(Math.max(this.levelIdx, 0), GOLF_WIN_GIFTS.length - 1)];
+    let handle: GiftRewardHandle | null = null;
+    handle = showGiftReward(gift.id, {
+      title: gift.title,
+      desc: gift.desc,
+      onClose: () => {
+        if (!handle || this.gameRewardHandle !== handle) return;
+        this.gameRewardHandle = undefined;
+        done();
+      },
+    });
+    this.gameRewardHandle = handle;
+    this.styleImageReward();
+  }
+
+  /** 高尔夫切到指定关卡（仅两关，由上一关胜利后进入） */
+  private gotoGolfLevel(idx: number): void {
+    if (idx < 0 || idx >= GOLF_LEVELS.length) return;
+    this.levelIdx = idx;
+    this.hideWinBanner();
+    this.dismissGameReward();
+    this.syncLevelUi();
+    this.startGolfRound(true);
+  }
+
+  private showGolfResult(): void {
+    this.golfResultShown = true;
+    const diff = this.golfActual - this.golfTarget;
+    const lvLabel = `第 ${this.levelIdx + 1} / ${GOLF_LEVELS.length} 关`;
+    const head = `${lvLabel} · 目标 ${this.golfTarget} 米 ± ${this.golfTol} 米 · 落点 ${this.golfActual.toFixed(1)} 米`;
+    const nextLevel = this.levelIdx + 1;
+    const hasNext = nextLevel < GOLF_LEVELS.length;
+    if (this.golfWon) {
+      const canReward = !this.rewardGiven[this.levelIdx];
+      const finish = (): void => {
+        if (this.phase !== 'won') return;
+        const sub = `${head}，稳稳落在目标区！`;
+        // 第 1 关命中：下一关 / 重试本关；第 2 关命中：不玩了 / 再打一次（与保护礼盒小游戏一致）
+        if (hasNext) {
+          this.showOverlay(
+            '一杆命中！',
+            sub,
+            true,
+            '进入下一关',
+            () => {
+              if (this.phase !== 'won') return;
+              this.gotoGolfLevel(nextLevel);
+            },
+            () => {
+              if (this.phase !== 'won') return;
+              this.startGolfRound(true);
+            },
+          );
+          return;
+        }
+        this.showOverlay(
+          '一杆命中！',
+          sub,
+          true,
+          '不玩了',
+          () => {
+            if (this.phase !== 'won') return;
+            this.enterEndingPhase();
+          },
+          () => {
+            if (this.phase !== 'won') return;
+            this.startGolfRound(true);
+          },
+          '再打一次',
+        );
+      };
+      // 每关本次进入只发一次奖励：已领过（胜利后再打）时跳过奖励弹窗直接进结算
+      if (!canReward) {
+        finish();
+        return;
+      }
+      this.rewardGiven[this.levelIdx] = true;
+      this.showWinBanner(() => {
+        if (this.phase !== 'won') return;
+        this.showGolfReward(finish);
+      });
+      return;
+    }
+    const dir = diff > 0 ? '偏远' : '偏近';
+    const sub = `${head}（${dir} ${Math.abs(diff).toFixed(1)} 米）`;
+    if (this.levelWonOnce[this.levelIdx]) {
+      // 本关本次已胜利过（胜利后选重试/再打一次）：失败仍可直接离开本关，不被卡住
+      if (hasNext) {
+        this.showOverlay('差了一点…', sub, false, '进入下一关', () => {
+          if (this.phase !== 'lost') return;
+          this.gotoGolfLevel(nextLevel);
+        }, () => {
+          if (this.phase !== 'lost') return;
+          this.startGolfRound(true);
+        }, '重试本局');
+      } else {
+        this.showOverlay('差了一点…', sub, false, '不玩了', () => {
+          if (this.phase !== 'lost') return;
+          this.enterEndingPhase();
+        }, () => {
+          if (this.phase !== 'lost') return;
+          this.startGolfRound(true);
+        }, '重试本局');
+      }
+      return;
+    }
+    this.showOverlay(
+      '差了一点…',
+      sub,
+      false,
+      '重试本局',
+      () => {
+        if (this.phase !== 'lost') return;
+        this.startGolfRound(true);
+      },
+      () => {
+        if (this.phase !== 'lost') return;
+        this.enterEndingPhase();
+      },
+      '不玩了',
+    );
+  }
+
+  private updateGolfUi(): void {
+    if (this.golfHudTitle) {
+      const txt = `圣诞高尔夫 · 第 ${this.levelIdx + 1} / ${GOLF_LEVELS.length} 关`;
+      if (this.golfHudTitle.textContent !== txt) this.golfHudTitle.textContent = txt;
+    }
+    if (this.golfHudTarget) {
+      const txt = `目标 ${this.golfTarget} 米 · 允许误差 ±${this.golfTol} 米`;
+      if (this.golfHudTarget.textContent !== txt) this.golfHudTarget.textContent = txt;
+    }
+    if (this.golfHudRange) {
+      const lo = Math.max(0, this.golfTarget - this.golfTol);
+      const hi = this.golfTarget + this.golfTol;
+      const txt = `落点 ${lo} ~ ${hi} 米内算命中`;
+      if (this.golfHudRange.textContent !== txt) this.golfHudRange.textContent = txt;
+    }
+    if (this.golfHudState) {
+      let txt: string;
+      if (this.phase === 'intro') txt = '准备开球…';
+      else if (this.phase === 'playing') {
+        const w = Math.abs(this.spinW);
+        const est = this.golfDistance(w);
+        txt = w > 0.15
+          ? `转速 ${w.toFixed(1)} rad/s · 预计飞 ${est.toFixed(1)} 米`
+          : '按住左键旋转圣诞树，松手把礼物打出去';
+      } else if (this.phase === 'flying') txt = `礼物飞行中… 目标 ${this.golfTarget} 米`;
+      else {
+        const diff = this.golfActual - this.golfTarget;
+        txt = this.golfWon
+          ? `落点 ${this.golfActual.toFixed(1)} 米 · 命中！`
+          : `落点 ${this.golfActual.toFixed(1)} 米 · ${diff > 0 ? '偏远' : '偏近'} ${Math.abs(diff).toFixed(1)} 米`;
+      }
+      if (this.golfHudState.textContent !== txt) {
+        this.golfHudState.textContent = txt;
+        this.golfHudState.style.color = this.phase === 'won' ? '#8cf3c0' : this.phase === 'lost' ? '#ff9b8a' : '#ffd98a';
+      }
+    }
+    if (this.gamePanelRead) {
+      const w = Math.abs(this.spinW);
+      const est = this.golfDistance(w);
+      let txt = `目标 ${this.golfTarget}±${this.golfTol}m · 转速 ${w.toFixed(1)} rad/s → ${est.toFixed(1)}m`;
+      if (this.phase === 'flying' || this.phase === 'won' || this.phase === 'lost') txt += ` · 落点 ${this.golfActual.toFixed(1)}m`;
+      if (this.gamePanelRead.textContent !== txt) this.gamePanelRead.textContent = txt;
+    }
+  }
+
+  private buildGolfHud(): void {
+    if (this.golfHud) {
+      this.golfHud.style.display = 'flex';
+      return;
+    }
+    const hud = document.createElement('div');
+    hud.style.cssText =
+      'position:fixed;top:16px;left:50%;transform:translateX(-50%);z-index:42;display:flex;flex-direction:column;align-items:center;gap:3px;' +
+      'padding:10px 22px 9px;border-radius:14px;max-width:calc(100vw - 24px);box-sizing:border-box;text-align:center;pointer-events:none;' +
+      'background:rgba(5,12,9,.8);border:1px solid rgba(95,227,161,.34);box-shadow:0 10px 32px rgba(0,0,0,.4);' +
+      'backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;';
+    const eyebrow = document.createElement('div');
+    eyebrow.textContent = '圣诞高尔夫';
+    eyebrow.style.cssText = 'color:#5fe3a1;font-size:11px;letter-spacing:.24em;';
+    this.golfHudTitle = eyebrow;
+    const target = document.createElement('div');
+    target.style.cssText = 'color:#ffd98a;font-size:20px;font-weight:600;letter-spacing:.03em;line-height:1.35;text-shadow:0 2px 12px rgba(0,0,0,.6);font-variant-numeric:tabular-nums;';
+    const range = document.createElement('div');
+    range.style.cssText = 'color:#9fc4b1;font-size:11px;letter-spacing:.04em;';
+    const state = document.createElement('div');
+    state.style.cssText = 'margin-top:2px;color:#ffd98a;font-size:12px;letter-spacing:.03em;min-height:1.5em;';
+    hud.append(eyebrow, target, range, state);
+    document.body.appendChild(hud);
+    this.golfHud = hud;
+    this.golfHudTarget = target;
+    this.golfHudRange = range;
+    this.golfHudState = state;
+    this.updateGolfUi();
+  }
+
+  /** 延迟创建高尔夫草地场景：击球道、目标区、目标中线、刻度池、落点环、刻度标签层（刻度数量随赛道长度在 applyGolfRange 中动态维护） */
+  private ensureGolfStage(): void {
+    if (this.golfGroup) return;
+    const group = new THREE.Group();
+    group.visible = false;
+    this.scene.add(group);
+    this.golfGroup = group;
+    const geo = new THREE.PlaneGeometry(1, 1);
+    this.owned.push(geo);
+    this.golfQuadGeo = geo;
+    const mkMat = (color: number, opacity: number) => {
+      const m = new THREE.MeshBasicMaterial({ color, transparent: true, opacity, depthWrite: false, side: THREE.DoubleSide });
+      this.owned.push(m);
+      return m;
+    };
+    const laneW = GOLF_MIN_RANGE * GOLF_WORLD_PER_M;
+    const lane = new THREE.Mesh(geo, mkMat(0x5fe3a1, 0.055));
+    lane.rotation.x = -Math.PI / 2;
+    lane.position.set(laneW / 2, GOLF_GROUND_Y - 0.004, 0);
+    lane.scale.set(laneW, 3.4, 1);
+    lane.renderOrder = 1;
+    group.add(lane);
+    this.golfLane = lane;
+    const zone = new THREE.Mesh(geo, mkMat(0x5fe3a1, 0.2));
+    zone.rotation.x = -Math.PI / 2;
+    zone.position.set(15 * GOLF_WORLD_PER_M, GOLF_GROUND_Y + 0.01, 0);
+    zone.scale.set(10 * GOLF_WORLD_PER_M, 3.0, 1);
+    zone.renderOrder = 2;
+    group.add(zone);
+    this.golfZone = zone;
+    const core = new THREE.Mesh(geo, mkMat(0xffd98a, 0.5));
+    core.rotation.x = -Math.PI / 2;
+    core.position.set(15 * GOLF_WORLD_PER_M, GOLF_GROUND_Y + 0.02, 0);
+    core.scale.set(0.08, 3.12, 1);
+    core.renderOrder = 3;
+    group.add(core);
+    this.golfZoneCore = core;
+    this.golfTickMat = mkMat(0xcfe8da, 0.55);
+    this.golfTickPool = [];
+    const markGeo = new THREE.RingGeometry(0.26, 0.4, 36);
+    this.owned.push(markGeo);
+    const markMat = new THREE.MeshBasicMaterial({ color: 0xffd45c, transparent: true, opacity: 0.9, depthWrite: false, side: THREE.DoubleSide });
+    this.owned.push(markMat);
+    const mark = new THREE.Mesh(markGeo, markMat);
+    mark.rotation.x = -Math.PI / 2;
+    mark.position.set(0, GOLF_GROUND_Y + 0.03, 0);
+    mark.visible = false;
+    mark.renderOrder = 4;
+    group.add(mark);
+    this.golfMark = mark;
+
+    const layer = document.createElement('div');
+    layer.style.cssText = 'position:fixed;inset:0;z-index:41;pointer-events:none;overflow:hidden;display:none;';
+    this.golfLabelEls = [];
+    document.body.appendChild(layer);
+    this.golfLabelLayer = layer;
+    this.applyGolfRange();
+  }
+
+  /** 按当前赛道长度（米）更新击球道长度、刻度位置与刻度标签；场景比例固定（1 米 = 0.62 单位）、不缩小，
+   *  刻度始终每 5 米一格，超出视野的标签由 updateGolfLabels 自动隐藏；
+   *  目标区与落点按固定比例摆放，距离变远时靠镜头平移跟随而非拉远镜头 */
+  private applyGolfRange(): void {
+    const range = this.golfRange;
+    const w = GOLF_WORLD_PER_M;
+    const laneW = range * w;
+    if (this.golfLane) {
+      this.golfLane.position.x = laneW / 2;
+      this.golfLane.scale.set(laneW, 3.4, 1);
+    }
+    // 刻度固定按 5 米直排（比例不变），赛道越长刻度越多；视野外的刻度由 updateGolfLabels 隐藏
+    const step = GOLF_TICK_STEP;
+    const count = Math.floor(range / step + 1e-6) + 1;
+    if (this.golfGroup && this.golfQuadGeo && this.golfTickMat) {
+      while (this.golfTickPool.length < count) {
+        const tick = new THREE.Mesh(this.golfQuadGeo, this.golfTickMat);
+        tick.rotation.x = -Math.PI / 2;
+        tick.scale.set(0.06, 0.62, 1);
+        tick.renderOrder = 3;
+        this.golfGroup.add(tick);
+        this.golfTickPool.push(tick);
+      }
+    }
+    for (let i = 0; i < this.golfTickPool.length; i++) {
+      const tick = this.golfTickPool[i];
+      tick.visible = i < count;
+      if (i < count) tick.position.set(i * step * w, GOLF_GROUND_Y + 0.02, 1.55);
+    }
+    const layer = this.golfLabelLayer;
+    if (layer) {
+      while (this.golfLabelEls.length < count) {
+        const el = document.createElement('div');
+        el.style.cssText =
+          'position:absolute;left:0;top:0;padding:1px 6px;border-radius:999px;background:rgba(5,12,9,.72);' +
+          'border:1px solid rgba(95,227,161,.25);color:#cfe8da;font:10px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;' +
+          'letter-spacing:.04em;white-space:nowrap;transform:translate(-50%,-50%);';
+        layer.appendChild(el);
+        this.golfLabelEls.push(el);
+      }
+      for (let i = 0; i < this.golfLabelEls.length; i++) {
+        const el = this.golfLabelEls[i];
+        if (i < count) {
+          el.textContent = `${i * step}m`;
+        } else {
+          el.style.display = 'none';
+        }
+      }
+    }
+  }
+
+  /** 把草地刻度（0m ~ 当前赛道长度）投影成 HUD 标签，随镜头平移自动贴地跟随，视野外的自动隐藏 */
+  private updateGolfLabels(): void {
+    this.camera.updateMatrixWorld();
+    this.camera.matrixWorldInverse.copy(this.camera.matrixWorld).invert();
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    const step = GOLF_TICK_STEP;
+    const count = Math.floor(this.golfRange / step + 1e-6) + 1;
+    const n = Math.min(this.golfLabelEls.length, count);
+    for (let i = 0; i < n; i++) {
+      const el = this.golfLabelEls[i];
+      if (!el) continue;
+      const d = i * step;
+      this.golfProj.set(d * GOLF_WORLD_PER_M, GOLF_GROUND_Y + 0.03, 1.8).project(this.camera);
+      const x = (this.golfProj.x * 0.5 + 0.5) * w;
+      const y = (-this.golfProj.y * 0.5 + 0.5) * h;
+      const visible = this.golfProj.z < 1 && x > -40 && x < w + 40 && y > -40 && y < h + 40;
+      el.style.display = visible ? 'block' : 'none';
+      if (visible) el.style.transform = `translate(-50%,-50%) translate(${x.toFixed(1)}px, ${y.toFixed(1)}px)`;
+    }
+  }
+
+  /** 进入阶段七或销毁时收起高尔夫 UI 与落点，礼物挂回树侧，相机权重交还普通镜头 */
+  private resetGolfForEnding(): void {
+    if (this.gameMode === 'golf') this.endingWasGolf = true;
+    this.dismissGolfBubble();
+    if (this.golfHud) this.golfHud.style.display = 'none';
+    if (this.golfLabelLayer) this.golfLabelLayer.style.display = 'none';
+    if (this.golfGroup) this.golfGroup.visible = false;
+    if (this.gameMode !== 'golf') return;
+    this.golfHist.length = 0;
+    this.wasDown = false;
+    this.golfFlyT = 0;
+    this.golfResultT = 0;
+    this.golfResultShown = false;
+    this.yawVel = 0;
+    this.spinW = 0;
+    this.dragW = 0;
+    this.netSpeed = 0;
+    this.resetGolfGift();
+    this.giftLine.visible = true;
+    this.golfRange = GOLF_MIN_RANGE;
+    this.golfPanX = GOLF_BASE_CENTER_X;
+    this.golfPanGoal = GOLF_BASE_CENTER_X;
+    this.gameMode = 'protect';
+  }
+
+  private hideTreeGiftsForGame(): void {
+    this.treeGiftsHidden = true;
+    if (!this.throwGifts) return;
+    for (const inst of this.throwGifts) {
+      inst.pts.visible = false;
+      if (inst.fx) {
+        inst.fx.group.visible = false;
+        inst.fx.beamMat.uniforms.uGlow.value = 0;
+      }
+      inst.mat.uniforms.uGlow.value = 0;
+      inst.shown = false;
+      inst.hitOk = false;
+      inst.hoverDist = Infinity;
+      inst.baseGlow = 0;
+    }
+    this.setGiftCursor(false);
+  }
+
+  /** 保护阶段让星冠开始聚合：已凝实/正在聚合保持不动，静散等待则直接进入聚合段 */
+  private primeStarCondense(): void {
+    if (this.thumb || reducedMotion || this.starCondDone) return;
+    this.starHoldScattered = false;
+    this.starArriveBurstPending = false;
+    if (this.starBurstT >= 0) return;
+    if (this.starCondForced) return;
+    if (this.starCondT < STAR_COND_GAP) this.starCondT = STAR_COND_GAP;
+  }
+
+  private gaugeSpan(): number {
+    const d = Math.max(0, this.gp.danger);
+    return Math.max(Math.abs(this.gp.base) + d * 1.5, 1);
+  }
+
+  private gaugePos(sp: number): number {
+    const u = Math.max(-1, Math.min(1, sp / this.gaugeSpan()));
+    const g = Math.asinh(GAME_GAUGE_WARP * u) / Math.asinh(GAME_GAUGE_WARP);
+    return 50 + 50 * g;
+  }
+
+  private updateGameUi(): void {
+    if (!this.hud) return;
+    const sp = this.netSpeed;
+    const danger = this.phase === 'playing' && Math.abs(sp) > this.gp.danger;
+    const critical = danger && this.dangerT >= this.gp.dangerHold * 0.5;
+    if (this.hudGaugeSafe && this.hudGaugeMark) {
+      const d = Math.max(0, this.gp.danger);
+      const markLeft = `${this.gaugePos(this.gaugeSpeedMid).toFixed(2)}%`;
+      if (this.hudGaugeMark.dataset.left !== markLeft) {
+        this.hudGaugeMark.dataset.left = markLeft;
+        this.hudGaugeMark.style.left = markLeft;
+      }
+      const zoneLeftPct = this.gaugePos(-d);
+      const zoneRightPct = this.gaugePos(d);
+      const zoneLeft = `${zoneLeftPct.toFixed(2)}%`;
+      const zoneWidth = `${Math.max(0, zoneRightPct - zoneLeftPct).toFixed(2)}%`;
+      if (this.hudGaugeSafe.dataset.left !== zoneLeft) {
+        this.hudGaugeSafe.dataset.left = zoneLeft;
+        this.hudGaugeSafe.style.left = zoneLeft;
+      }
+      if (this.hudGaugeSafe.dataset.width !== zoneWidth) {
+        this.hudGaugeSafe.dataset.width = zoneWidth;
+        this.hudGaugeSafe.style.width = zoneWidth;
+      }
+      const stage = critical ? '2' : Math.abs(sp) > d ? '1' : '0';
+      if (this.hudGaugeMark.dataset.stage !== stage) {
+        this.hudGaugeMark.dataset.stage = stage;
+        this.hudGaugeMark.style.background = stage === '2' ? '#ff6b6b' : stage === '1' ? '#ffb02e' : '#8cf3c0';
+        this.hudGaugeMark.style.boxShadow =
+          stage === '2'
+            ? '0 0 12px rgba(255,107,107,.9),0 2px 6px rgba(0,0,0,.65)'
+            : stage === '1'
+              ? '0 0 12px rgba(255,176,46,.85),0 2px 6px rgba(0,0,0,.65)'
+              : '0 0 12px rgba(140,243,192,.85),0 2px 6px rgba(0,0,0,.65)';
+      }
+    }
+    if (this.hudDanger) this.hudDanger.style.opacity = danger || this.dangerT > 0.001 ? '1' : '0.35';
+    if (this.hudDangerFill) {
+      this.hudDangerFill.style.height = `${Math.min(100, (this.dangerT / this.gp.dangerHold) * 100).toFixed(1)}%`;
+      const stage = critical ? '2' : danger ? '1' : '0';
+      if (this.hudDangerFill.dataset.stage !== stage) {
+        this.hudDangerFill.dataset.stage = stage;
+        this.hudDangerFill.style.background =
+          stage === '2'
+            ? 'linear-gradient(0deg,#ff6b6b,#ff3b3b)'
+            : stage === '1'
+              ? 'linear-gradient(0deg,#ffb43c,#ff8a1f)'
+              : 'linear-gradient(0deg,#ffb36b,#ff6b6b)';
+      }
+    }
+    if (this.hudTime) {
+      const remain = Math.max(0, Math.ceil(this.gp.survive - this.surviveT));
+      const txt = `${remain}s`;
+      if (this.hudTime.textContent !== txt) this.hudTime.textContent = txt;
+    }
+    if (this.hudState) this.hudState.style.opacity = critical ? '1' : '0';
+    if (this.startCount) {
+      const showCount = this.isActive && this.phase === 'grace' && this.gp.grace > 0.001;
+      if (showCount) {
+        const p = Math.min(0.9999, this.runT / this.gp.grace);
+        const idx = Math.min(3, Math.floor(p * 4));
+        const label = idx === 3 ? 'GO!' : `${3 - idx}`;
+        if (this.startCount.textContent !== label) {
+          this.startCount.textContent = label;
+          this.startCount.style.color = idx === 3 ? '#8cf3c0' : '#ffe6a8';
+          this.startCount.style.textShadow =
+            idx === 3
+              ? '0 4px 26px rgba(0,0,0,.75),0 0 30px rgba(95,227,161,.5)'
+              : '0 4px 26px rgba(0,0,0,.75),0 0 28px rgba(255,196,107,.35)';
+        }
+        const frac = p * 4 - idx;
+        const scale = 1 + 0.26 * Math.max(0, 1 - frac * 4);
+        this.startCount.style.transform = `translate(-50%, -50%) scale(${scale.toFixed(3)})`;
+        this.startCount.style.opacity = '1';
+      } else if (this.startCount.style.opacity !== '0') {
+        this.startCount.style.opacity = '0';
+      }
+    }
+    if (this.gamePanelRead) {
+      const txt = `当前 转速 ${sp >= 0 ? '+' : ''}${sp.toFixed(1)} · 存活 ${this.surviveT.toFixed(1)}/${this.gp.survive.toFixed(1)}s`;
+      if (this.gamePanelRead.textContent !== txt) this.gamePanelRead.textContent = txt;
+    }
+  }
+
+  /** 悬浮礼物：离心甩平 + 缓慢摆动；危险时颤抖发亮；被甩落后按抛物线下坠淡出 */
+  private updateGift(dt: number, active: boolean): void {
+    if (this.dropT >= 0) {
+      this.dropT += dt;
+      this.dropVel.y -= 6.5 * dt;
+      this.giftPts.position.addScaledVector(this.dropVel, dt);
+      this.giftFade.value = Math.max(0, 1 - this.dropT / 1.1);
+      if (this.giftFade.value <= 0.001) this.giftPts.visible = false;
+      if (this.phase === 'lost' && this.dropT > 0.5 && this.overlay && this.overlay.style.display === 'none') {
+        const sub = `${this.levelLabel()} · 转速超出 ±${this.gp.danger} 超过 ${this.gp.dangerHold}s，礼物被甩落`;
+        if (this.levelWonOnce[this.levelIdx]) {
+          // 本关本次已胜利过（胜利后选重试/再玩一次）：失败仍可直接离开本关，不被卡住
+          const nextLevel = this.levelIdx + 1;
+          if (nextLevel < LEVELS.length) {
+            this.showOverlay('礼物飞走了…', sub, false, '进入下一关', () => {
+              if (this.phase !== 'lost') return;
+              this.gotoLevel(nextLevel);
+            }, this.restartGame);
+          } else {
+            this.showOverlay('礼物飞走了…', sub, false, '不玩了', () => {
+              if (this.phase !== 'lost') return;
+              this.enterEndingPhase();
+            }, this.restartGame);
+          }
+        } else {
+          this.showOverlay(
+            '礼物飞走了…',
+            sub,
+            false,
+            '重试本关',
+            this.restartGame,
+          );
+        }
+      }
+      return;
+    }
+    const danger = active && this.phase === 'playing' && Math.abs(this.netSpeed) > this.gp.danger;
+    this.giftSwingT += dt * (0.7 + Math.min(2.2, Math.abs(this.netSpeed) * 0.16));
+    const targetTilt =
+      GIFT_TILT_REST + (GIFT_TILT_MAX - GIFT_TILT_REST) * (1 - Math.exp(-Math.abs(this.netSpeed) / GIFT_TILT_SCALE));
+    this.giftTilt += (targetTilt - this.giftTilt) * (1 - Math.exp(-dt / GIFT_TILT_TAU));
+    const tilt = this.giftTilt;
+    const sway = Math.sin(this.giftSwingT) * (0.045 + 0.02 * tilt);
+    const shake = danger ? Math.sin(this.t * 23) * Math.min(0.12, this.dangerT * 0.09) : 0;
+    this.giftSwing.quaternion.setFromAxisAngle(this.giftAxis, Math.min(1.52, tilt + sway + shake));
+    this.giftGlow.value = 1 + (danger ? 0.5 + 0.5 * Math.abs(Math.sin(this.t * 12)) : 0);
+  }
+
+  private loseGame(): void {
+    if (this.phase !== 'playing') return;
+    this.phase = 'lost';
+    this.dismissAccelBubble();
+    this.giftPts.updateWorldMatrix(true, false);
+    const p = new THREE.Vector3();
+    const q = new THREE.Quaternion();
+    const sV = new THREE.Vector3();
+    this.giftPts.matrixWorld.decompose(p, q, sV);
+    this.scene.add(this.giftPts);
+    this.giftPts.position.copy(p);
+    this.giftPts.quaternion.copy(q);
+    this.giftPts.scale.copy(sV);
+    this.giftAnchor.getWorldPosition(p);
+    const w = this.spinW;
+    this.dropVel.set(w * p.z + p.x * 0.55, 1.3, -w * p.x + p.z * 0.55);
+    this.dropT = 0;
+    this.giftLine.visible = false;
+  }
+
+  private hideWinBanner(): void {
+    if (this.winBannerTimer) {
+      window.clearTimeout(this.winBannerTimer);
+      this.winBannerTimer = 0;
+    }
+    if (!this.winBanner) return;
+    this.winBanner.getAnimations().forEach((a) => a.cancel());
+    this.winBanner.style.display = 'none';
+    this.winBanner.style.opacity = '0';
+  }
+
+  private dismissGameReward(): void {
+    const h = this.gameRewardHandle;
+    this.gameRewardHandle = undefined;
+    h?.dispose();
+  }
+
+  private showWinReward(done: () => void): void {
+    this.dismissGameReward();
+    const gift = WIN_GIFTS[Math.min(Math.max(this.levelIdx, 0), WIN_GIFTS.length - 1)];
+    let handle: GiftRewardHandle | null = null;
+    handle = showGiftReward(gift.id, {
+      title: gift.title,
+      desc: gift.desc,
+      onClose: () => {
+        if (!handle || this.gameRewardHandle !== handle) return;
+        this.gameRewardHandle = undefined;
+        done();
+      },
+    });
+    this.gameRewardHandle = handle;
+    this.styleImageReward();
+  }
+
+  private showWinBanner(done: () => void): void {
+    this.hideWinBanner();
+    const el = this.winBanner;
+    if (!el) {
+      done();
+      return;
+    }
+    el.style.display = 'block';
+    el.style.opacity = '1';
+    const base = 'translate(-50%,-50%) rotate(-6deg)';
+    el.animate(
+      [
+        { opacity: 0, transform: `${base} scale(0.35)` },
+        { opacity: 1, transform: `${base} scale(1.12)`, offset: 0.38 },
+        { opacity: 1, transform: `${base} scale(1)`, offset: 0.5 },
+        { opacity: 1, transform: `${base} scale(1.04)`, offset: 0.86 },
+        { opacity: 0, transform: `${base} scale(1.08)`, offset: 1 },
+      ],
+      { duration: WIN_BANNER_MS, easing: 'ease-out', fill: 'forwards' },
+    );
+    this.winBannerTimer = window.setTimeout(() => {
+      this.winBannerTimer = 0;
+      el.getAnimations().forEach((a) => a.cancel());
+      el.style.display = 'none';
+      done();
+    }, WIN_BANNER_MS);
+  }
+
+  private winGame(): void {
+    if (this.phase !== 'playing') return;
+    this.phase = 'won';
+    this.levelWonOnce[this.levelIdx] = true;
+    this.dangerT = 0;
+    // 胜利后圣诞树静止：清掉自转/拖拽/惯性，update 里 won 阶段保持冻结
+    this.yawVel = 0;
+    this.dragHist.length = 0;
+    this.spinW = 0;
+    this.dragW = 0;
+    this.netSpeed = 0;
+    this.gaugeSpeed = 0;
+    this.gaugeSpeedMid = 0;
+    // 胜利彩蛋：星冠直接凝实并炸开（不放星内礼盒，互动礼盒已全部打开）
+    this.starCondForced = false;
+    this.starHoldScattered = false;
+    this.starArriveBurstPending = false;
+    this.starBurstT = -1;
+    this.starCondDone = true;
+    this.starCond = 1;
+    this.animateStarBurst(false);
+    const nextLevel = this.levelIdx + 1;
+    const hasNext = nextLevel < LEVELS.length;
+    if (this.levelCleared < this.levelIdx + 1) {
+      this.levelCleared = this.levelIdx + 1;
+      saveLevelCleared(this.levelCleared);
+    }
+    const canReward = !this.rewardGiven[this.levelIdx];
+    this.showWinBanner(() => {
+      if (this.phase !== 'won') return;
+      const finish = (): void => {
+        if (this.phase !== 'won') return;
+        const sub = `${this.levelLabel()} · ${this.gp.survive} 秒安全存活 · 星冠为你炸开`;
+        // 两关都获胜：先给「不玩了 / 再玩一次」选择，选「不玩了」结束小游戏（阶段七开启时继续收尾对话与离场）
+        if (!hasNext) {
+          this.showOverlay(
+            '礼物保住了！',
+            sub,
+            true,
+            '不玩了',
+            () => {
+              if (this.phase !== 'won') return;
+              this.enterEndingPhase();
+            },
+            this.restartGame,
+            '再玩一次',
+          );
+          return;
+        }
+        this.showOverlay(
+          '礼物保住了！',
+          sub,
+          true,
+          '进入下一关',
+          () => this.gotoLevel(nextLevel),
+          this.restartGame,
+        );
+      };
+      // 每关本次进入只发一次礼盒：已领过（胜利后再玩）时跳过奖励弹窗直接进结算
+      if (!canReward) {
+        finish();
+        return;
+      }
+      this.rewardGiven[this.levelIdx] = true;
+      this.showWinReward(finish);
+    });
+  }
+
+  private restartGame = (showIntro = false): void => {
+    this.dismissGameReward();
+    this.hideWinBanner();
+    this.dismissAccelBubble();
+    this.accelCue = false;
+    this.phase = showIntro ? 'intro' : 'grace';
+    this.runT = 0;
+    this.spoolT = 0;
+    this.surviveT = 0;
+    this.dangerT = 0;
+    this.yawVel = 0;
+    this.wasDown = false;
+    this.dragHist.length = 0;
+    this.netSpeed = this.gp.base;
+    this.gaugeSpeed = 0;
+    this.gaugeSpeedMid = 0;
+    // 每次倒计时重新从 5.15s 接播施法动画；intro 确认框阶段定格在 frame_039 等待开始
+    if (!reducedMotion && this.gameData) this.gameT = SANTA_GAME_TALK_T;
+    if (this.dropT >= 0) {
+      this.dropT = -1;
+      this.giftFade.value = 1;
+      this.giftPts.visible = true;
+      this.giftPts.quaternion.identity();
+      this.giftPts.scale.setScalar(1);
+      this.giftPts.position.set(0, -0.98, 0);
+      this.giftSwing.add(this.giftPts);
+      this.giftLine.visible = true;
+    }
+    if (this.overlay) this.overlay.style.display = 'none';
+    if (showIntro) this.showIntro();
+    else this.primeStarCondense();
+  };
+
+  private showIntro(): void {
+    this.phase = 'intro';
+    this.showOverlay('游戏开始', '请控制速度，保护礼盒不被甩落。', true, '开始挑战', () => {
+      if (this.phase !== 'intro') return;
+      this.phase = 'grace';
+      this.runT = 0;
+      this.primeStarCondense();
+      if (this.overlay) this.overlay.style.display = 'none';
+    });
+  }
+
+  private levelLabel(): string {
+    return LEVELS.length > 1 ? `第 ${this.levelIdx + 1} / ${LEVELS.length} 关` : `第 ${this.levelIdx + 1} 关`;
+  }
+
+  /** 切到指定关卡：载入该关预设参数（丢弃当前局在面板里的临时微调）并重开本关 */
+  private gotoLevel(idx: number): void {
+    if (idx < 0 || idx >= LEVELS.length || idx > this.levelCleared) return;
+    this.levelIdx = idx;
+    Object.assign(this.gp, levelParams(idx));
+    this.syncLevelUi();
+    this.restartGame(true);
+  }
+
+  private syncLevelUi(): void {
+    const label = this.gameMode === 'golf' ? `圣诞高尔夫 · 第 ${this.levelIdx + 1} / ${GOLF_LEVELS.length} 关` : this.levelLabel();
+    if (this.gamePanelTitle) this.gamePanelTitle.textContent = `游戏 调参 · ${label}`;
+    for (const sync of this.gamePanelSliders) sync();
+    if (this.gameMode === 'golf') this.updateGolfUi();
+    else this.updateGameUi();
+  }
+
+  private showOverlay(
+    title: string,
+    sub: string,
+    win: boolean,
+    btnText: string,
+    action: () => void,
+    retry: (() => void) | null = null,
+    retryText = '重试本关',
+  ): void {
+    if (!this.overlay) return;
+    if (this.overlayTitle) {
+      this.overlayTitle.textContent = title;
+      this.overlayTitle.style.color = win ? '#c8ffe4' : '#ffc0c0';
+    }
+    if (this.overlaySub) this.overlaySub.textContent = sub;
+    if (this.overlayBtn) this.overlayBtn.textContent = btnText;
+    this.overlayAction = action;
+    this.overlayRetryAction = retry;
+    if (this.overlayRetry) {
+      this.overlayRetry.textContent = retryText;
+      this.overlayRetry.style.display = retry ? '' : 'none';
+    }
+    this.overlay.style.display = 'flex';
+  }
+
+  private buildGameUi(): void {
+    const hud = document.createElement('div');
+    hud.style.cssText =
+      'position:fixed;top:38%;right:clamp(24px,15vw,280px);transform:translateY(-50%);z-index:42;display:flex;align-items:center;gap:14px;pointer-events:none;text-align:center;';
+    const main = document.createElement('div');
+    main.style.cssText = 'display:flex;flex-direction:column;align-items:center;gap:9px;text-align:center;';
+    const gauge = document.createElement('div');
+    gauge.style.cssText = 'position:relative;width:320px;height:20px;margin:2px 0;';
+    const track = document.createElement('div');
+    track.style.cssText =
+      'position:absolute;left:0;right:0;top:5px;height:10px;border-radius:5px;' +
+      'background:linear-gradient(90deg,rgba(255,176,46,.58),rgba(255,176,46,.3) 50%,rgba(255,176,46,.58));' +
+      'box-shadow:inset 0 0 0 1px rgba(255,255,255,.08);';
+    const safe = document.createElement('div');
+    safe.style.cssText =
+      'position:absolute;top:5px;height:10px;left:37.5%;width:25%;border-radius:4px;' +
+      'background:linear-gradient(90deg,#5fe3a1,#8cf3c0);box-shadow:0 0 10px rgba(95,227,161,.45);';
+    const ticks = document.createElement('div');
+    ticks.style.cssText =
+      'position:absolute;left:0;right:0;top:5px;height:10px;display:flex;justify-content:space-between;pointer-events:none;';
+    for (let ti = 0; ti < 9; ti++) {
+      const tick = document.createElement('div');
+      tick.style.cssText = `width:1px;height:10px;background:rgba(6,18,14,${ti === 4 ? '.55' : '.3'});`;
+      ticks.appendChild(tick);
+    }
+    const mark = document.createElement('div');
+    mark.style.cssText =
+      'position:absolute;top:0;left:50%;width:4px;height:20px;border-radius:2px;transform:translateX(-50%);' +
+      'background:#8cf3c0;box-shadow:0 0 12px rgba(140,243,192,.85),0 2px 6px rgba(0,0,0,.65);';
+    gauge.append(track, safe, ticks, mark);
+    const meter = document.createElement('div');
+    meter.style.cssText = 'display:flex;flex-direction:column;align-items:center;gap:6px;flex:none;';
+    const meterLabel = document.createElement('div');
+    meterLabel.textContent = '甩落';
+    meterLabel.style.cssText =
+      'font-size:18px;font-weight:600;letter-spacing:.12em;line-height:1.2;color:#ff9b8a;' +
+      'text-shadow:0 2px 12px rgba(0,0,0,.75),0 0 14px rgba(255,107,107,.35);white-space:nowrap;';
+    const bar = document.createElement('div');
+    bar.style.cssText =
+      'position:relative;width:12px;height:100px;border-radius:6px;background:rgba(255,255,255,.15);overflow:hidden;' +
+      'opacity:.35;transition:opacity .15s;box-shadow:inset 0 0 0 1px rgba(255,255,255,.08);';
+    const fill = document.createElement('div');
+    fill.style.cssText =
+      'position:absolute;left:0;right:0;bottom:0;height:0%;background:linear-gradient(0deg,#ffb36b,#ff6b6b);';
+    bar.appendChild(fill);
+    const time = document.createElement('div');
+    time.style.cssText =
+      'display:flex;align-items:center;gap:8px;font-size:30px;font-weight:600;letter-spacing:.04em;color:#ffd98a;line-height:1.25;text-shadow:0 2px 14px rgba(0,0,0,.75),0 0 16px rgba(255,196,107,.3);font-variant-numeric:tabular-nums;';
+    const clock = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    clock.setAttribute('viewBox', '0 0 16 16');
+    clock.setAttribute('width', '24');
+    clock.setAttribute('height', '24');
+    clock.style.cssText = 'flex:none;';
+    const clockCircle = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+    clockCircle.setAttribute('cx', '8');
+    clockCircle.setAttribute('cy', '8');
+    clockCircle.setAttribute('r', '6.2');
+    clockCircle.setAttribute('fill', 'none');
+    clockCircle.setAttribute('stroke', 'currentColor');
+    clockCircle.setAttribute('stroke-width', '1.5');
+    const clockHands = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    clockHands.setAttribute('d', 'M8 4.2 V8 L10.8 9.6');
+    clockHands.setAttribute('fill', 'none');
+    clockHands.setAttribute('stroke', 'currentColor');
+    clockHands.setAttribute('stroke-width', '1.5');
+    clockHands.setAttribute('stroke-linecap', 'round');
+    clockHands.setAttribute('stroke-linejoin', 'round');
+    clock.append(clockCircle, clockHands);
+    const persistLabel = document.createElement('span');
+    persistLabel.textContent = '再坚持';
+    const timeText = document.createElement('span');
+    timeText.textContent = `${Math.ceil(this.gp.survive)}s`;
+    time.append(persistLabel, clock, timeText);
+    const state = document.createElement('div');
+    state.style.cssText =
+      'font-size:26px;font-weight:700;letter-spacing:.1em;line-height:1.2;color:#ff6b6b;opacity:0;transition:opacity .15s;text-shadow:0 2px 16px rgba(0,0,0,.75),0 0 18px rgba(255,90,90,.35);';
+    state.textContent = '危险！礼物快被甩落了！';
+    main.append(gauge, time, state);
+    meter.append(meterLabel, bar);
+    hud.append(main, meter);
+    document.body.appendChild(hud);
+    this.hud = hud;
+    this.hudGaugeSafe = safe;
+    this.hudGaugeMark = mark;
+    this.hudDanger = bar;
+    this.hudDangerFill = fill;
+    this.hudTime = timeText;
+    this.hudState = state;
+
+    // 开局宽限期间居中显示 3 2 1 GO! 倒计时，不拦截指针
+    const startCount = document.createElement('div');
+    startCount.style.cssText =
+      'position:fixed;top:45%;left:50%;transform:translate(-50%,-50%) scale(1);z-index:44;' +
+      'font-size:96px;font-weight:800;letter-spacing:.04em;line-height:1;color:#ffe6a8;opacity:0;' +
+      'pointer-events:none;user-select:none;text-shadow:0 4px 26px rgba(0,0,0,.75),0 0 28px rgba(255,196,107,.35);' +
+      'font-variant-numeric:tabular-nums;';
+    document.body.appendChild(startCount);
+    this.startCount = startCount;
+
+    const banner = document.createElement('div');
+    banner.textContent = '赢啦！！！！！';
+    banner.style.cssText =
+      'position:fixed;left:50%;top:42%;z-index:49;display:none;pointer-events:none;user-select:none;white-space:nowrap;' +
+      'font-size:clamp(32px,6.5vw,84px);font-weight:900;letter-spacing:.03em;line-height:1;font-family:inherit;' +
+      'color:#ffd45c;text-shadow:0 3px 0 rgba(128,66,0,.55),0 0 22px rgba(255,190,60,.6);' +
+      'transform:translate(-50%,-50%) rotate(-6deg);';
+    document.body.appendChild(banner);
+    this.winBanner = banner;
+
+    const ov = document.createElement('div');
+    ov.style.cssText =
+      'position:fixed;inset:0;z-index:50;display:none;align-items:center;justify-content:center;background:rgba(3,10,8,.42);';
+    const card = document.createElement('div');
+    card.style.cssText =
+      'min-width:250px;padding:24px 32px 20px;border-radius:18px;background:rgba(13,25,21,.94);border:1px solid rgba(95,227,161,.35);box-shadow:0 18px 60px rgba(0,0,0,.5);text-align:center;';
+    const title = document.createElement('div');
+    title.style.cssText = 'font-size:22px;font-weight:600;letter-spacing:.08em;color:#c8ffe4;';
+    const sub = document.createElement('div');
+    sub.style.cssText = 'margin-top:8px;font-size:12.5px;line-height:1.6;color:rgba(226,244,235,.62);';
+    const actions = document.createElement('div');
+    actions.style.cssText = 'margin-top:16px;display:flex;align-items:center;justify-content:center;gap:10px;';
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.textContent = '重试本关';
+    btn.style.cssText =
+      'padding:9px 26px;border-radius:999px;border:1px solid rgba(95,227,161,.6);background:rgba(95,227,161,.14);color:#d6ffe9;font-size:13px;letter-spacing:.08em;cursor:pointer;font-family:inherit;';
+    btn.addEventListener('click', () => this.overlayAction());
+    const retryBtn = document.createElement('button');
+    retryBtn.type = 'button';
+    retryBtn.textContent = '重试本关';
+    retryBtn.style.cssText =
+      'display:none;padding:9px 22px;border-radius:999px;border:1px solid rgba(226,244,235,.32);background:rgba(255,255,255,.05);color:#d9e8e0;font-size:13px;letter-spacing:.08em;cursor:pointer;font-family:inherit;';
+    retryBtn.addEventListener('click', () => this.overlayRetryAction?.());
+    actions.append(btn, retryBtn);
+    card.append(title, sub, actions);
+    ov.appendChild(card);
+    document.body.appendChild(ov);
+    this.overlay = ov;
+    this.overlayTitle = title;
+    this.overlaySub = sub;
+    this.overlayBtn = btn;
+    this.overlayRetry = retryBtn;
+  }
+
+  /** 详情页右下角的「游戏 调参」面板：替换隐藏 tree13 原面板，实时调整当前关卡参数（切关恢复预设） */
+  private buildGamePanel(): void {
+    const panel = document.createElement('div');
+    panel.style.cssText =
+      'position:fixed;right:12px;bottom:12px;z-index:60;width:224px;padding:10px 12px 9px;' +
+      'border-radius:10px;background:rgba(8,12,10,.84);border:1px solid rgba(95,227,161,.3);' +
+      'color:#cfe8da;font:11px/1.6 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;' +
+      'user-select:none;-webkit-user-select:none;backdrop-filter:blur(6px);';
+    panel.addEventListener('pointermove', (e) => e.stopPropagation());
+    panel.addEventListener('pointerdown', (e) => e.stopPropagation());
+
+    const headRow = document.createElement('div');
+    headRow.style.cssText =
+      'display:flex;align-items:center;justify-content:space-between;gap:8px;cursor:pointer;' +
+      'margin-bottom:2px;letter-spacing:.08em;';
+    const title = document.createElement('div');
+    title.textContent = `游戏 调参 · ${this.gameMode === 'golf' ? '圣诞高尔夫' : this.levelLabel()}`;
+    title.style.cssText = 'color:#5fe3a1;';
+    const foldBtn = document.createElement('span');
+    foldBtn.textContent = '展开 ▾';
+    foldBtn.style.cssText =
+      'flex:none;color:#9fd8bd;font-size:10px;line-height:1.4;padding:2px 9px;' +
+      'border:1px solid rgba(95,227,161,.5);border-radius:999px;cursor:pointer;' +
+      'transition:color .2s ease,border-color .2s ease;';
+    foldBtn.addEventListener('pointerenter', () => {
+      foldBtn.style.color = '#5fe3a1';
+      foldBtn.style.borderColor = 'rgba(95,227,161,.85)';
+    });
+    foldBtn.addEventListener('pointerleave', () => {
+      foldBtn.style.color = '';
+      foldBtn.style.borderColor = '';
+    });
+    headRow.append(title, foldBtn);
+    panel.appendChild(headRow);
+    const content = document.createElement('div');
+    content.style.display = 'none';
+    content.style.maxHeight = 'calc(100vh - 110px)';
+    content.style.overflowY = 'auto';
+    panel.appendChild(content);
+    headRow.addEventListener('click', () => {
+      const open = content.style.display === 'none';
+      content.style.display = open ? 'block' : 'none';
+      foldBtn.textContent = open ? '收起 ▴' : '展开 ▾';
+      if (!open) hideTip();
+    });
+    const tip = document.createElement('div');
+    tip.textContent = '悬停或点参数名看说明';
+    tip.style.cssText = 'color:#7fae98;font-size:10px;margin-bottom:6px;letter-spacing:.04em;';
+    content.appendChild(tip);
+
+    const tooltip = document.createElement('div');
+    tooltip.style.cssText =
+      'position:fixed;z-index:70;display:none;pointer-events:none;max-width:232px;padding:7px 10px;' +
+      'border-radius:8px;background:rgba(8,12,10,.96);border:1px solid rgba(95,227,161,.4);' +
+      'color:#cfe8da;font:10.5px/1.55 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;' +
+      'box-shadow:0 4px 14px rgba(0,0,0,.5);';
+    document.body.appendChild(tooltip);
+    let tipTimer = 0;
+    const showTip = (rowEl: HTMLElement, text: string) => {
+      window.clearTimeout(tipTimer);
+      tipTimer = window.setTimeout(() => {
+        tooltip.textContent = text;
+        tooltip.style.display = 'block';
+        const rect = rowEl.getBoundingClientRect();
+        const w = tooltip.offsetWidth;
+        const h = tooltip.offsetHeight;
+        tooltip.style.left = Math.min(Math.max(rect.left, 8), innerWidth - w - 8) + 'px';
+        let top = rect.top - h - 6;
+        if (top < 8) top = rect.bottom + 6;
+        tooltip.style.top = top + 'px';
+      }, 150);
+    };
+    const hideTip = () => {
+      window.clearTimeout(tipTimer);
+      tooltip.style.display = 'none';
+    };
+
+    // 三个模式按钮：进入保护礼盒 / 进入圣诞高尔夫 / 回到纯享场景
+    this.appendPureModeButtons(content, showTip, hideTip);
+    const gameTitle = document.createElement('div');
+    gameTitle.textContent = this.gameMode === 'golf' ? '高尔夫参数' : '本关参数';
+    gameTitle.style.cssText =
+      'margin:6px 0 5px;color:#9fd8bd;font-size:10px;letter-spacing:.06em;' +
+      'border-top:1px solid rgba(95,227,161,.18);padding-top:6px;';
+    content.appendChild(gameTitle);
+
+    const sliderSyncs: Array<() => void> = [];
+    const addSliderRow = (r: {
+      label: string;
+      title: string;
+      min: number;
+      max: number;
+      step: number;
+      digits: number;
+      unit: string;
+      get: () => number;
+      set: (v: number) => void;
+    }) => {
+      const row = document.createElement('div');
+      row.style.cssText = 'margin-bottom:5px;';
+      const head = document.createElement('div');
+      head.style.cssText = 'display:flex;justify-content:space-between;gap:8px;';
+      const name = document.createElement('span');
+      name.textContent = r.label;
+      name.style.cssText = 'cursor:help;border-bottom:1px dotted rgba(95,227,161,.45);';
+      const val = document.createElement('span');
+      val.textContent = r.get().toFixed(r.digits) + ' ' + r.unit;
+      val.style.cssText = 'color:#8fb8a4;';
+      head.append(name, val);
+      const desc = document.createElement('div');
+      desc.textContent = r.title;
+      desc.style.cssText =
+        'display:none;color:#7fae98;font-size:10px;line-height:1.5;margin-top:3px;padding-right:2px;';
+      name.addEventListener('click', () => {
+        const open = desc.style.display === 'none';
+        desc.style.display = open ? 'block' : 'none';
+        name.style.color = open ? '#5fe3a1' : '';
+      });
+      row.addEventListener('pointerenter', (e) => {
+        if (e.pointerType === 'mouse') showTip(row, r.title);
+      });
+      row.addEventListener('pointerleave', (e) => {
+        if (e.pointerType === 'mouse') hideTip();
+      });
+      const input = document.createElement('input');
+      input.type = 'range';
+      input.min = String(r.min);
+      input.max = String(r.max);
+      input.step = String(r.step);
+      input.value = String(r.get());
+      input.style.cssText = 'width:100%;margin:2px 0 0;accent-color:#5fe3a1;height:14px;cursor:pointer;';
+      const sync = () => {
+        const v = r.get();
+        input.value = String(v);
+        val.textContent = v.toFixed(r.digits) + ' ' + r.unit;
+      };
+      sliderSyncs.push(sync);
+      input.addEventListener('input', () => {
+        const v = Number(input.value);
+        if (!Number.isFinite(v)) return;
+        r.set(v);
+        val.textContent = v.toFixed(r.digits) + ' ' + r.unit;
+      });
+      row.append(head, input, desc);
+      content.appendChild(row);
+    };
+
+    if (this.gameMode === 'golf') {
+      addSliderRow({
+        label: '力度系数',
+        title: `力度系数：落点距离(米) = |角速度|(rad/s)^${GOLF_POWER_GAMMA} × 力度系数（高速段已压缩：普通拖速 10~25 米，转得越快飞得越远且无上限，40 米以上要非常快地甩）；越大同转速飞得越远`,
+        min: GOLF_LIMITS.power[0],
+        max: GOLF_LIMITS.power[1],
+        step: 0.1,
+        digits: 1,
+        unit: '系数',
+        get: () => this.golfCfg.power,
+        set: (v) => {
+          this.golfCfg.power = v;
+        },
+      });
+      addSliderRow({
+        label: '目标最短',
+        title: '每杆随机抽取目标距离的下限（米，整数）',
+        min: GOLF_LIMITS.target[0],
+        max: GOLF_LIMITS.target[1],
+        step: 1,
+        digits: 0,
+        unit: '米',
+        get: () => this.golfCfg.minTarget,
+        set: (v) => {
+          this.golfCfg.minTarget = v;
+        },
+      });
+      addSliderRow({
+        label: '目标最长',
+        title: '每杆随机抽取目标距离的上限（米，整数）',
+        min: GOLF_LIMITS.target[0],
+        max: GOLF_LIMITS.target[1],
+        step: 1,
+        digits: 0,
+        unit: '米',
+        get: () => this.golfCfg.maxTarget,
+        set: (v) => {
+          this.golfCfg.maxTarget = v;
+        },
+      });
+      const hint = document.createElement('div');
+      hint.textContent = '目标距离在每杆开始时重新随机（整数米）；误差按关卡固定：第 1 关 ±2 米、第 2 关 ±1 米；改动从下一杆生效。';
+      hint.style.cssText = 'color:#7fae98;font-size:10px;line-height:1.5;margin:2px 0 4px;';
+      content.appendChild(hint);
+    } else {
+      const rows: Array<{
+        key: keyof GameParams;
+        label: string;
+        title: string;
+        min: number;
+        max: number;
+        step: number;
+        digits: number;
+        unit: string;
+      }> = [
+        {
+          key: 'base',
+          label: '默认自转',
+          title: '不拖拽时圣诞树的默认自转速度（游戏单位）；GO 后从 0 分两档（50%→100%）升到它',
+          min: GAME_LIMITS.base[0],
+          max: GAME_LIMITS.base[1],
+          step: 0.5,
+          digits: 1,
+          unit: '单位',
+        },
+        {
+          key: 'danger',
+          label: '甩落阈值',
+          title: '净转速绝对值超过它并持续「超速持续」时间，礼物就会脱绳甩落',
+          min: GAME_LIMITS.danger[0],
+          max: GAME_LIMITS.danger[1],
+          step: 0.5,
+          digits: 1,
+          unit: '单位',
+        },
+        {
+          key: 'dangerHold',
+          label: '超速持续',
+          title: '超速累计达到多少秒礼物被甩落（秒）；超出安全速度越多累计越快（按超出量占刻度比例，最高 4 倍）；回到安全区间时累计时间不会清零，而是按「回落速率」缓慢降低',
+          min: GAME_LIMITS.dangerHold[0],
+          max: GAME_LIMITS.dangerHold[1],
+          step: 0.1,
+          digits: 1,
+          unit: 's',
+        },
+        {
+          key: 'recover',
+          label: '回落速率',
+          title: '速度回到安全区间后，超速累计每秒回落满条的比例；0.5 表示满条约 2 秒回落完，越大回落越快',
+          min: GAME_LIMITS.recover[0],
+          max: GAME_LIMITS.recover[1],
+          step: 0.05,
+          digits: 2,
+          unit: '/s',
+        },
+        {
+          key: 'survive',
+          label: '胜利时长',
+          title: '安全存活满多少秒判定胜利（秒）；胜利时星冠会凝实炸开',
+          min: GAME_LIMITS.survive[0],
+          max: GAME_LIMITS.survive[1],
+          step: 0.5,
+          digits: 1,
+          unit: 's',
+        },
+        {
+          key: 'grace',
+          label: '开局宽限',
+          title: '刚进入场景的宽限时间（秒）：期间转速从 0 渐升且不计危险；改成 0 立即开始判定',
+          min: GAME_LIMITS.grace[0],
+          max: GAME_LIMITS.grace[1],
+          step: 0.1,
+          digits: 1,
+          unit: 's',
+        },
+        {
+          key: 'swipe',
+          label: '拖拽灵敏度',
+          title: '手指每拖动 1px 给树增加的旋转角（rad/px）；原场景默认 0.0058',
+          min: GAME_LIMITS.swipe[0],
+          max: GAME_LIMITS.swipe[1],
+          step: 0.0002,
+          digits: 4,
+          unit: 'rad/px',
+        },
+      ];
+      for (const r of rows) {
+        addSliderRow({
+          label: r.label,
+          title: r.title,
+          min: r.min,
+          max: r.max,
+          step: r.step,
+          digits: r.digits,
+          unit: r.unit,
+          get: () => this.gp[r.key],
+          set: (v) => {
+            this.gp[r.key] = v;
+          },
+        });
+      }
+    }
+
+    const btnCss =
+      'flex:1;padding:4px 0;border-radius:999px;border:1px solid rgba(95,227,161,.35);' +
+      'background:rgba(95,227,161,.06);color:#9fd8bd;font:inherit;font-size:10px;line-height:1.5;' +
+      'letter-spacing:.08em;cursor:pointer;';
+    const btnRow = document.createElement('div');
+    btnRow.style.cssText = 'display:flex;gap:6px;margin-top:7px;';
+    const mkBtn = (text: string, tipText: string, onClick: () => void): HTMLButtonElement => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = text;
+      b.style.cssText = btnCss;
+      b.addEventListener('pointerenter', (e) => {
+        b.style.color = '#5fe3a1';
+        b.style.borderColor = 'rgba(95,227,161,.75)';
+        if (e.pointerType === 'mouse') showTip(b, tipText);
+      });
+      b.addEventListener('pointerleave', (e) => {
+        b.style.color = '';
+        b.style.borderColor = '';
+        if (e.pointerType === 'mouse') hideTip();
+      });
+      b.addEventListener('click', () => {
+        onClick();
+        hideTip();
+      });
+      return b;
+    };
+    btnRow.append(
+      mkBtn(
+        '重开本局',
+        this.gameMode === 'golf'
+          ? '重新抽取目标距离与容差，并把礼物挂回树侧准备下一杆'
+          : '重置开局宽限、存活/危险计时并把礼物接回吊绳',
+        () => (this.gameMode === 'golf' ? this.startGolfRound(true) : this.restartGame()),
+      ),
+      mkBtn('恢复默认', '把当前模式的参数恢复为默认值', () => {
+        if (this.gameMode === 'golf') {
+          Object.assign(this.golfCfg, GOLF_DEFAULT);
+          for (const sync of sliderSyncs) sync();
+          this.updateGolfUi();
+          return;
+        }
+        Object.assign(this.gp, levelParams(this.levelIdx));
+        for (const sync of sliderSyncs) sync();
+        this.updateGameUi();
+      }),
+    );
+    content.appendChild(btnRow);
+    this.appendClearGiftsButton(content, showTip, hideTip);
+    const read = document.createElement('div');
+    read.style.cssText =
+      'margin-top:5px;color:#8fb8a4;border-top:1px solid rgba(95,227,161,.18);padding-top:5px;';
+    content.appendChild(read);
+    document.body.appendChild(panel);
+    this.gamePanel = panel;
+    this.gamePanelTitle = title;
+    this.gamePanelRead = read;
+    this.gamePanelSliders = sliderSyncs;
+    this.gamePanelTip = tooltip;
   }
 
   /** 回归层推进：与出场动画同一套帧时钟/滑入轨迹/降落偏移；顺带驱动「我回来啦」气泡 */
   private pumpSantaReturn(dt: number, breathe: number): void {
+    if (this.endingLeave || this.ending) return;
+    // 返场追加层（游戏动画段）独立于返场层推进：阶段五跳过时没有 returnGroup，只有站定帧游戏层
+    if (this.gameT >= 0 && this.gamePts && this.gameMat) {
+      this.pumpSantaGame(dt, breathe);
+      return;
+    }
     const grp = this.returnGroup;
     const mat = this.returnMat;
     const pts = this.returnPts;
     if (!grp || !mat || !pts || this.returnT < 0) return;
-    if (this.gameT >= 0) {
-      this.pumpSantaGame(dt, breathe);
-      return;
-    }
     const fr = this.santaData!;
     const L = this.santaLand!;
     const k = grp.scale.x;
@@ -5111,21 +9168,37 @@ class TreeInstance implements SceneInstance {
     for (let i = 0; i < pts.length; i++) pts[i].visible = i === cur;
 
     if (this.returnBubbleOn) {
-      this.returnBubbleT += dt;
-      let a = clamp01(this.returnBubbleT / SANTA_RETURN_IN);
-      if (sT >= SANTA_STOP_T) {
+      let line: number;
+      let a: number;
+      if (sT < SANTA_STOP_T) {
+        // 滑入前半「雪花飘飘~~~」、后半「北风啸啸~~~」：每句在各自半段内淡入、末尾淡出交接
+        const half = SANTA_STOP_T * 0.5;
+        line = sT < half ? 0 : 1;
+        const start = line === 0 ? 0 : half;
+        const end = line === 0 ? half : SANTA_STOP_T;
+        const lt = sT - start;
+        const span = end - start;
+        const out = Math.min(SANTA_RETURN_OUT, span * 0.4);
+        a = Math.min(clamp01(lt / SANTA_RETURN_IN), 1 - smooth(span - out, span, lt));
+      } else {
         this.returnHoldT += dt;
         const end = SANTA_RETURN_HOLD_T + SANTA_RETURN_FADE;
         if (this.returnHoldT >= end) {
           this.returnBubbleOn = false;
           this.dismissFarewell();
           this.startSantaGame();
-        } else {
-          a *= 1 - smooth(SANTA_RETURN_HOLD_T, end, this.returnHoldT);
         }
+        line = 2;
+        a =
+          clamp01(this.returnHoldT / SANTA_RETURN_IN) *
+          (1 - smooth(SANTA_RETURN_HOLD_T, end, this.returnHoldT));
       }
       if (this.returnBubbleOn) {
-        if (!this.farewellHandle) this.farewellHandle = showSantaFarewell(SANTA_RETURN_TEXT);
+        if (this.returnLine !== line) {
+          this.dismissFarewell();
+          this.returnLine = line;
+        }
+        if (!this.farewellHandle) this.farewellHandle = showSantaFarewell(SANTA_RETURN_LINES[line]);
         let lx: number;
         let ly: number;
         if (sT >= SANTA_STOP_T) {
@@ -5151,9 +9224,9 @@ class TreeInstance implements SceneInstance {
     }
   }
 
-  // 出场流程启动：首次触发时建舞台，并按当前画面宽高算落点与滑入起点；previewSanta 重放也走这里整体重置
-  // 阶段三关闭（或减少动态）：跳过出场动画，直接显示圣诞老人停在雪橇上的站定帧，
-  // 然后按阶段四/五开关进入对话、静置等待或直接下车抛礼物
+  // 出场流程启动：首次触发时建舞台，并按当前画面宽高算落点与滑入起点
+  // 阶段二关闭（或减少动态）：跳过出场动画，直接显示圣诞老人停在雪橇上的站定帧，
+  // 然后按阶段三/四开关进入对话、静置等待或直接进入阶段四/跳过
   private launchSanta(): void {
     if (this.santaFailed) return;
     if (!this.santaReady) {
@@ -5162,9 +9235,11 @@ class TreeInstance implements SceneInstance {
     }
     const reduce = reducedMotion;
     const jumpArrival = !this.ph.arrive || reduce;
-    const jumpThrow = reduce && !this.ph.talk && this.ph.throwGifts;
     this.magic = null;
     this.dismissSantaDialog();
+    this.dismissGameDialog();
+    this.dismissRedeemShop();
+    this.gameTalkStage = 'none';
     this.setTheme(false, false);
     this.santaStage = 'idle';
     if (!this.santaGroup) this.buildSantaStage(this.santaData!);
@@ -5173,7 +9248,7 @@ class TreeInstance implements SceneInstance {
     if (this.retreatData && !this.retreatPts) this.buildRetreatStage(this.retreatData);
     if (this.turnData && !this.turnPts) this.buildTurnStage(this.turnData);
     if (this.takeoffData && !this.takeoffPts) this.buildTakeoffStage(this.takeoffData);
-    if (this.gameData && !this.gamePts) this.buildGameStage(this.gameData);
+    if ((this.ph.return || this.ph.game) && this.gameData && !this.gamePts) this.buildGameStage(this.gameData);
     this.castState = 'none';
     this.castFadeT = 0;
     this.retreatT = -1;
@@ -5188,10 +9263,16 @@ class TreeInstance implements SceneInstance {
     this.returnPool = 1;
     this.santaReturned = false;
     this.returnBubbleOn = false;
-    this.returnBubbleT = 0;
+    this.returnLine = 0;
     this.returnHoldT = 0;
+    this.santaDeparted = false;
+    this.retreatFinished = false;
+    this.giftsPhaseFinished = false;
+    this.endingPending = false;
+    this.treeGiftsHidden = false;
     this.gameT = -1;
     this.gameFadeT = 1;
+    this.gameTalkStage = 'none';
     if (this.gamePts) for (const p of this.gamePts) p.visible = false;
     if (this.gameMat) this.gameMat.uniforms.uGlow.value = 0;
     if (this.returnGroup) this.returnGroup.visible = false;
@@ -5298,22 +9379,13 @@ class TreeInstance implements SceneInstance {
       this.castSparkA.needsUpdate = true;
     }
     this.santaLanded = jumpArrival;
-    // 减少动态 / 跳过阶段三：不播出场动画，直接显示站定帧按后续阶段衔接
+    // 减少动态 / 跳过阶段二：不播出场动画，直接以落地站定帧按后续阶段衔接
     if (!jumpArrival) {
       this.santaStage = 'arrive';
       this.santaT = 0;
     } else {
       this.santaT = SANTA_STOP_T;
-      if (jumpThrow) {
-        this.santaT = SANTA_THROW_START + Math.max(SANTA_THROW_CLIP, SANTA_GIFT_END_T) + 0.1;
-        this.santaStage = 'throw';
-      } else if (this.ph.talk) {
-        this.openSantaDialog();
-      } else if (this.ph.throwGifts) {
-        this.santaStage = 'rest';
-      } else {
-        this.santaStage = 'stay';
-      }
+      this.onArriveStopped();
     }
   }
 
@@ -5326,7 +9398,7 @@ class TreeInstance implements SceneInstance {
     } else if (this.santaStage === 'talk' && this.magic) {
       // 紫/粉：施法前只播第一部分（旧 0~1.0s 下车转身），随后由施法层接管；
       // 保持原样：气泡延续期间不钳帧，阶段五开启时抛礼物动画照常推进（关闭时仍钳在 1.25s 定格）
-      const holdT = this.magic.choice === 'keep' && !this.ph.throwGifts
+      const holdT = this.magic.choice === 'keep' && !this.ph.gifts
         ? SANTA_THROW_CAST_HOLD_T
         : this.magic.choice === 'keep' ? SANTA_THROW_CLIP : SANTA_PART1_CLIP;
       this.santaT = Math.min(SANTA_THROW_START + holdT, this.santaT + dt);
@@ -5378,7 +9450,7 @@ class TreeInstance implements SceneInstance {
     const hasThrow = !!this.throwPts;
     // 圣诞老人开始抛礼盒（源片举袋脱手时刻）时触发一次星冠凝实
     if (hasThrow && tRel >= SANTA_GIFT_RELEASE_T && !this.starThrowTriggered) this.triggerThrowStar();
-    const oldHidden = hasThrow && tRel >= SANTA_XFADE;
+    const oldHidden = (hasThrow && tRel >= SANTA_XFADE) || this.returnT >= 0 || this.santaDeparted;
     for (let i = 0; i < pts.length; i++) pts[i].visible = !oldHidden && i === cur;
 
     // 滑入平移：三次式 ge=(3-m)u²+(m-2)u³，起点静止、末段斜率 this.santaTail（launchSanta
@@ -5423,18 +9495,24 @@ class TreeInstance implements SceneInstance {
     }
     const breathe = 0.97 + 0.05 * Math.sin(this.t * 1.9);
     const xf = hasThrow ? Math.min(1, Math.max(0, tRel / SANTA_XFADE)) : 0; // 衔接交叉淡化进度
-    // —— 阶段六退场段：抛礼物播完（tRel 到末帧）且阶段六开启时接管圣诞老人层 ——
+    // —— 阶段四退场段：抛礼物播完（tRel 到末帧）且阶段四开启时接管圣诞老人层 ——
     if (
-      this.retreatT < 0 && this.ph.retreat && !reducedMotion &&
+      this.retreatT < 0 && this.ph.gifts && !reducedMotion &&
       this.retreatPts && this.retreatMat && hasThrow &&
       this.santaStage === 'throw' && tRel >= SANTA_THROW_CLIP
     ) {
       this.retreatT = 0;
       this.retreatPaused = false;
       this.retreatHoldDone = false;
+    } else if (
+      !this.santaDeparted && hasThrow && this.santaStage === 'throw' &&
+      tRel >= SANTA_THROW_CLIP && (reducedMotion || !this.retreatPts)
+    ) {
+      // 退场动画不可用或减少动态不播退场动画：跳到离场完成态
+      this.applyStage6Done();
     }
     let retreatBlend = 0;
-    if (this.retreatT >= 0) {
+    if (this.retreatT >= 0 && !this.santaDeparted) {
       if (!this.retreatPaused) {
         this.retreatT = Math.min(SANTA_RETREAT_CLIP, this.retreatT + dt);
         if (!this.retreatHoldDone && this.retreatT >= SANTA_RETREAT_HOLD_T) {
@@ -5447,7 +9525,7 @@ class TreeInstance implements SceneInstance {
     }
     // —— 驯鹿转身：退场末帧停稳即换上转身层首帧（与旧鹿同位站定姿，无缝替身），
     // 静一拍后自动播一次，播完停在朝左站定姿 ——
-    if (this.retreatT >= SANTA_RETREAT_CLIP && this.turnPts && this.turnMat && this.ph.retreat && !reducedMotion) {
+    if (this.retreatT >= SANTA_RETREAT_CLIP && this.turnPts && this.turnMat && (this.ph.gifts || this.endingLeave) && !reducedMotion) {
       this.retreatSettledT += dt;
       if (this.turnT < 0) {
         this.turnT = 0;
@@ -5462,7 +9540,7 @@ class TreeInstance implements SceneInstance {
       takeoffCover = clamp01(this.takeoffT / SANTA_TAKEOFF_XFADE);
     } else if (
       this.retreatT >= SANTA_RETREAT_CLIP && this.turnT >= SANTA_TURN_CLIP &&
-      this.takeoffPts && this.takeoffMat && this.ph.retreat && !reducedMotion
+      this.takeoffPts && this.takeoffMat && (this.ph.gifts || this.endingLeave) && !reducedMotion
     ) {
       this.takeoffWaitT += dt;
       if (this.takeoffWaitT >= SANTA_TAKEOFF_DELAY) {
@@ -5471,10 +9549,14 @@ class TreeInstance implements SceneInstance {
       }
     }
     this.pumpSantaReturn(dt, breathe);
+    // 收尾离场：画面已由退场层承担，这里只累计离场时间（不再做游戏层淡出）
+    if (this.endingLeave) this.endingLeaveT += dt;
     if (this.santaLanded) {
       // 站定后整体辉光轻微呼吸，队形保持采样原位不再动；衔接段开始后随交叉淡化退场
       u.uGlow.value = breathe * (1 - xf);
-      if (this.santaPoolMat) {
+      if (this.santaDeparted) {
+        if (this.santaPoolMat) this.santaPoolMat.uniforms.uI.value = 0;
+      } else if (this.santaPoolMat) {
         const poolFc = this.santaT >= SANTA_STOP_T ? Math.max(fc, SANTA_TOUCH + 0.6) : fc;
         this.santaPoolMat.uniforms.uI.value =
           Math.min(1, (poolFc - SANTA_TOUCH) / 0.6) * (1 - takeoffCover) * this.returnPool;
@@ -5522,23 +9604,31 @@ class TreeInstance implements SceneInstance {
       }
     }
     // —— 抛礼物衔接段：源片 1× 时间戳硬切；前 SANTA_XFADE 秒与旧末帧交叉淡化 ——
-    if (hasThrow && this.throwMat && tRel >= 0) {
+    // 阶段七：圣诞老人层停在收尾站姿（tRel<0），不显示抛礼人物层，但树上恢复静态装饰礼盒
+    const endingGifts = this.ending;
+    if (hasThrow && this.throwMat && (tRel >= 0 || endingGifts)) {
       const tpts = this.throwPts!;
       let tCur = tpts.length - 1;
+      const frameT = endingGifts ? SANTA_THROW_CLIP : tRel;
       for (let i = 0; i < tpts.length - 1; i++) {
-        if (tRel < SANTA_THROW_T[i + 1]) {
+        if (frameT < SANTA_THROW_T[i + 1]) {
           tCur = i;
           break;
         }
       }
-      for (let i = 0; i < tpts.length; i++) tpts[i].visible = i === tCur;
       const castHold =
         !!this.magic && this.santaStage === 'talk' && tRel >= SANTA_THROW_CAST_HOLD_T - 1e-4;
       const base = tRel >= SANTA_THROW_CLIP || castHold ? breathe : 1;
-      const returnHide = this.returnT >= 0 ? 1 : 0;
-      this.throwMat.uniforms.uGlow.value =
-        xf * base * (1 - castCover) * (1 - retreatBlend) * (1 - returnHide);
-      if (retreatBlend >= 1 || returnHide >= 1) for (let i = 0; i < tpts.length; i++) tpts[i].visible = false;
+      if (endingGifts) {
+        for (let i = 0; i < tpts.length; i++) tpts[i].visible = false;
+        this.throwMat.uniforms.uGlow.value = 0;
+      } else {
+        for (let i = 0; i < tpts.length; i++) tpts[i].visible = i === tCur && !this.santaDeparted;
+        const returnHide = this.returnT >= 0 ? 1 : 0;
+        this.throwMat.uniforms.uGlow.value = this.santaDeparted ? 0 :
+          xf * base * (1 - castCover) * (1 - retreatBlend) * (1 - returnHide);
+        if (retreatBlend >= 1 || returnHide >= 1) for (let i = 0; i < tpts.length; i++) tpts[i].visible = false;
+      }
       if (this.throwGiftArts && this.throwGifts) {
         // 锚点与背面判定在世界空间算：先把 yaw/pitch 的最新矩阵同步到 spin
         this.spin.updateWorldMatrix(true, false);
@@ -5556,9 +9646,22 @@ class TreeInstance implements SceneInstance {
           inst.hitOk = false;
         }
         for (const inst of this.throwGifts) {
+          if (this.gameOn || this.treeGiftsHidden) continue;
+          // 调参面板「礼盒显示」关闭：树上礼盒一律不绘制；已在开盒动画中的礼盒继续推进逻辑与发奖，
+          // 只是保持隐藏（避免奖励队列卡住），其余互动礼盒保持隐藏/不可点
+          if (!this.giftsVisible) {
+            if (inst.phase !== 'idle' && inst.phase !== 'gone') {
+              this.pumpOpeningGift(inst, dt);
+              inst.pts.visible = false;
+              if (inst.fx) inst.fx.group.visible = false;
+            }
+            continue;
+          }
           const def = inst.def;
           const arts = this.throwGiftArts.get(def.art);
           if (!arts) continue;
+          // 阶段七恢复阶段五树态：6 只互动礼盒（已领走）不显示，只留其余装饰礼盒遍布树身
+          if (endingGifts && this.interactiveKeys.has(def.key)) continue;
           if (inst.phase !== 'idle') {
             if (inst.phase !== 'gone') this.pumpOpeningGift(inst, dt);
             continue;
@@ -5566,7 +9669,7 @@ class TreeInstance implements SceneInstance {
           // 藏在凝实星冠里的最后一只互动礼盒不挂树显示，点击炸星时由 releaseStarGift 放出
           if (def.key === this.starGiftKey) continue;
           const t0 = def.t0;
-          if (tRel < t0) continue;
+          if (!endingGifts && tRel < t0) continue;
           // 选画风帧：源片该画风有独立点组的帧里取离当前时间线最近的一帧
           let q = arts[0];
           let best = Infinity;
@@ -5583,7 +9686,7 @@ class TreeInstance implements SceneInstance {
           const uH = clamp01((TIP_Y - def.y) / HEIGHT);
           const r = surfaceRadius(uH) * TREE_GIFT_R;
           if (!st) {
-            if (def.fly) {
+            if (def.fly && !endingGifts) {
               // 脱手点 = 圣诞老人手袋口（世界坐标，各礼盒按实例键加一点确定性错位避免同点出发）
               st = {
                 p0: new THREE.Vector3(
@@ -5616,7 +9719,7 @@ class TreeInstance implements SceneInstance {
             ly = def.y;
             lz = r * Math.cos(ang);
           }
-          const s = def.fly ? clamp01((tRel - t0) / SANTA_GIFT_FLY) : 1;
+          const s = endingGifts ? 1 : def.fly ? clamp01((tRel - t0) / SANTA_GIFT_FLY) : 1;
           if (def.fly && !st.anchor && s >= 1) st.anchor = new THREE.Vector3(lx, ly, lz);
           // spin 局部 → 世界（含 world 俯仰）
           const tx = mw[0] * lx + mw[4] * ly + mw[8] * lz + mw[12];
@@ -5659,22 +9762,24 @@ class TreeInstance implements SceneInstance {
           const hz = (wz - g.position.z) / k;
           inst.home.set(hx, hy, hz);
           inst.pts.position.set(-q.cx, -q.cy, 0);
-          // 点击摇晃：绕视觉中心的小幅摆动 + 位移，1~3 次逐级加重，指数衰减
-          inst.shakeAge += dt;
+          // 点击摇晃：绕视觉中心的小幅摆动 + 位移，1~3 次逐级加重，指数衰减（阶段七静态礼盒不摇）
           let shX = 0;
           let shY = 0;
           let shRot = 0;
           let shScale = 1;
-          if (inst.shakeLevel > 0 && inst.shakeAge < 1.3) {
-            const env = Math.exp(-inst.shakeAge * 4.8);
-            const lv = inst.shakeLevel;
-            const wave = Math.sin(inst.shakeAge * 36);
-            shX = wave * env * lv * 18;
-            shY = Math.abs(wave) * env * lv * 3;
-            shRot = Math.sin(inst.shakeAge * 32 + 0.35) * env * lv * 0.048;
-            shScale = 1 + Math.sin(inst.shakeAge * 36) * env * lv * 0.018;
+          if (!endingGifts) {
+            inst.shakeAge += dt;
+            if (inst.shakeLevel > 0 && inst.shakeAge < 1.3) {
+              const env = Math.exp(-inst.shakeAge * 4.8);
+              const lv = inst.shakeLevel;
+              const wave = Math.sin(inst.shakeAge * 36);
+              shX = wave * env * lv * 18;
+              shY = Math.abs(wave) * env * lv * 3;
+              shRot = Math.sin(inst.shakeAge * 32 + 0.35) * env * lv * 0.048;
+              shScale = 1 + Math.sin(inst.shakeAge * 36) * env * lv * 0.018;
+            }
           }
-          const snowCur = def.key === this.snowDropKey ? this.snowGiftLoad : 0;
+          const snowCur = endingGifts ? 0 : def.key === this.snowDropKey ? this.snowGiftLoad : 0;
           inst.mat.uniforms.uSnowCap.value = snowCur;
           if (inst.fx) {
             inst.fx.beamMat.uniforms.uSnowCutY.value =
@@ -5710,9 +9815,9 @@ class TreeInstance implements SceneInstance {
           // 树面直接出现的礼盒淡入：前快后缓的 ease-out。淡入是预乘 alpha 叠在亮白雪树上，
           // 小不透明度时压在雪上几乎看不出、悬在树廓外暗天空上却已可见；曲线若前段太缓，
           // 骑在树廓斜边上的礼盒会出现一侧先亮另一侧慢半拍的分界感，故让前 ~0.15s 快速抬过可辨阈值
-          const ap = clamp01((tRel - t0) / SANTA_TREE_FADE);
-          const appear = def.fly ? 1 : 1 - Math.pow(1 - ap, 4);
-          const baseGlow = xf * base * fade * appear;
+          const ap = endingGifts ? 1 : clamp01((tRel - t0) / SANTA_TREE_FADE);
+          const appear = endingGifts ? 1 : def.fly ? 1 : 1 - Math.pow(1 - ap, 4);
+          const baseGlow = endingGifts ? fade : xf * base * fade * appear;
           inst.baseGlow = baseGlow;
           inst.shown = true;
           inst.mat.uniforms.uGlow.value = baseGlow;
@@ -5781,7 +9886,7 @@ class TreeInstance implements SceneInstance {
     // —— 施法层（2-2）帧显示与辉光：按 SANTA_CAST_T 硬切，末帧停驻做呼吸 ——
     if (this.castPts && this.castMat) {
       const cpts = this.castPts;
-      if (castShow && castGlow > 0.001) {
+      if (castShow && castGlow > 0.001 && !this.santaDeparted) {
         let cCur = cpts.length - 1;
         const tn = Math.min(cpts.length, SANTA_CAST_T.length);
         for (let i = 0; i < tn - 1; i++) {
@@ -5797,10 +9902,10 @@ class TreeInstance implements SceneInstance {
         this.castMat.uniforms.uGlow.value = 0;
       }
     }
-    // —— 阶段六退场层：按 SANTA_RETREAT_T 硬切，0.55s 停关键帧等点击，末帧呼吸停驻 ——
+    // —— 阶段四退场层：按 SANTA_RETREAT_T 硬切，0.55s 停关键帧等点击，末帧呼吸停驻 ——
     if (this.retreatPts && this.retreatMat) {
       const rpts = this.retreatPts;
-      if (this.retreatT >= 0) {
+      if (this.retreatT >= 0 && !this.santaDeparted) {
         const rt = this.retreatT;
         let rCur = rpts.length - 1;
         const rn = Math.min(rpts.length, SANTA_RETREAT_T.length);
@@ -5823,7 +9928,7 @@ class TreeInstance implements SceneInstance {
     // —— 驯鹿转身层：按 SANTA_TURN_T 硬切，末帧朝左站定后随静止层一起呼吸停驻 ——
     if (this.turnPts && this.turnMat) {
       const tpts = this.turnPts;
-      if (this.turnT >= 0 && this.retreatT >= 0) {
+      if (this.turnT >= 0 && this.retreatT >= 0 && !this.santaDeparted) {
         const tt = this.turnT;
         let tCur = tpts.length - 1;
         const tn = Math.min(tpts.length, SANTA_TURN_T.length);
@@ -5845,7 +9950,7 @@ class TreeInstance implements SceneInstance {
     if (this.takeoffPts && this.takeoffMat && this.takeoffGroup) {
       const kpts = this.takeoffPts;
       const tg = this.takeoffGroup;
-      if (this.takeoffT >= 0) {
+      if (this.takeoffT >= 0 && !this.santaDeparted) {
         const tot = this.takeoffT;
         let kCur = kpts.length - 1;
         if (tot < SANTA_TAKEOFF_CLIP) {
@@ -5873,7 +9978,7 @@ class TreeInstance implements SceneInstance {
         this.takeoffMat.uniforms.uGlow.value = kglow;
         // 「拜拜」气泡：雪橇掉头完成后弹出，帽顶锚点随组偏移飞行，透明度与雪橇淡出同步
         let byeAlpha = 0;
-        if (tot >= SANTA_TAKEOFF_BYE_T && this.santaGroup) {
+        if (!this.ending && tot >= SANTA_TAKEOFF_BYE_T && this.santaGroup) {
           const u = Math.min(1, Math.max(0, (tot - SANTA_TAKEOFF_MOVE_T0) / SANTA_TAKEOFF_MOVE_T));
           const pop = clamp01((tot - SANTA_TAKEOFF_BYE_T) / SANTA_TAKEOFF_BYE_IN);
           byeAlpha = pop * (1 - smooth(0.64, 0.9, u));
@@ -5892,6 +9997,13 @@ class TreeInstance implements SceneInstance {
             );
           }
         }
+        // 起飞飞出画面即进入阶段四退场完成态（圣诞老人已离场，等礼盒全开后交接阶段五）
+        if (
+          !this.endingLeave && !this.santaDeparted &&
+          tot >= SANTA_TAKEOFF_MOVE_T0 + SANTA_TAKEOFF_MOVE_T
+        ) {
+          this.applyStage6Done();
+        }
         if (byeAlpha <= 0.001 && !this.returnBubbleOn) this.dismissFarewell();
       } else {
         for (const p of kpts) p.visible = false;
@@ -5901,12 +10013,14 @@ class TreeInstance implements SceneInstance {
       }
     }
     this.pumpRewardQueue();
+    const quiet = !this.rewardHandle?.open && this.rewardQueue.length === 0;
+    // 阶段四完成（圣诞老人已离场 + 6 礼盒均已获得 + 奖励队列清空）→ 阶段五（返场）或按开关跳过
     if (
-      !this.santaReturned &&
-      !this.rewardHandle?.open &&
-      this.rewardQueue.length === 0 &&
-      this.allInteractiveGiftsOpened()
-    ) this.startSantaReturn();
+      !this.giftsPhaseFinished && !this.santaReturned && quiet &&
+      this.retreatFinished && this.allInteractiveGiftsOpened()
+    ) {
+      this.enterPhaseReturn();
+    }
   }
 
   private poofBurst(): void {
@@ -6135,34 +10249,131 @@ class TreeInstance implements SceneInstance {
     }
   }
 
+  /* ---- 场景操作引导（测试版）：判定当前时机并同步左上角引导卡片 ---- */
+
+  /** 按当前阶段/状态决定显示哪条引导；null 表示此刻不显示 */
+  private guideStep(): Tree13GuideKey | null {
+    if (this.thumb) return null;
+    // 阶段八：完成流程退出确认
+    if (this.exitDialog && this.exitDialog.style.display !== 'none') return 'exit-confirm';
+    // 阶段六：小游戏进行中（仅圣诞高尔夫有引导）
+    if (this.gameOn) {
+      return this.gameMode === 'golf' && this.phase === 'playing' ? 'golf-aim' : null;
+    }
+    // 阶段二：积雪已满，等待用户甩净积雪召唤圣诞老人（阶段二关闭时自动跳过，不提示）
+    if (
+      this.ph.arrive &&
+      !this.skipArrivalEntry &&
+      !this.santaShown &&
+      this.snowMaxHit &&
+      this.uSnow.value > 0.05 &&
+      !this.magic
+    ) {
+      return 'snow-shed';
+    }
+    // 阶段二：圣诞树完全点亮、积雪尚未积满——引导欣赏圣诞树，卡片同步显示实时积雪值
+    if (
+      this.ph.arrive &&
+      !this.skipArrivalEntry &&
+      !this.santaShown &&
+      !this.snowMaxHit &&
+      !this.introOn &&
+      !this.magic
+    ) {
+      return 'snow-watch';
+    }
+    return null;
+  }
+
+  /** 关闭「礼盒显示」时立刻隐藏树上所有礼盒（含悬挂礼盒）并收起手型光标 */
+  private hideTreeGiftsNow(): void {
+    this.hideTreeGiftVisuals();
+    this.setGiftCursor(false);
+  }
+
+  /** 每帧末兜底隐藏树上礼盒的可见性（不改动任何流程/动画状态） */
+  private hideTreeGiftVisuals(): void {
+    if (this.throwGifts) {
+      for (const inst of this.throwGifts) {
+        inst.pts.visible = false;
+        if (inst.fx) inst.fx.group.visible = false;
+      }
+    }
+    if (this.giftPts) this.giftPts.visible = false;
+    if (this.giftLine) this.giftLine.visible = false;
+  }
+
+  private syncGuide(active: boolean): void {
+    const g = this.guide;
+    if (!g) return;
+    if (!active || this.thumb || this.pureMode) {
+      g.hide();
+      return;
+    }
+    const key = this.guideStep();
+    if (!key) {
+      g.hide();
+      return;
+    }
+    // 观赏与甩雪两个时机都带实时积雪进度（甩雪阶段数值随操作下降）
+    if (key === 'snow-watch' || key === 'snow-shed') {
+      g.show(key, {
+        ...TREE13_GUIDES[key],
+        progress: { label: '当前积雪值', value: this.uSnow.value },
+      });
+      return;
+    }
+    g.show(key, TREE13_GUIDES[key]);
+  }
+
   dispose(): void {
     this.setGiftCursor(false);
     this.setStarCursor(false);
+    this.guide?.destroy();
+    this.guide = undefined;
+    this.bgm?.dispose();
+    this.bgm = undefined;
     window.removeEventListener('pointerdown', this.onGiftPointerDown);
     window.removeEventListener('pointerup', this.onGiftPointerUp);
     window.removeEventListener('pointercancel', this.onGiftPointerCancel);
     this.press = undefined;
     this.magic = null;
     this.dismissGiftReward();
+    this.dismissGameReward();
+    this.hideWinBanner();
     this.dismissSantaDialog();
+    this.dismissGameDialog();
+    this.dismissRedeemShop();
+    this.dismissAccelBubble();
     this.dismissFarewell();
+    this.dismissGolfBubble();
     this.panel?.remove();
     this.panelTip?.remove();
+    this.golfHud?.remove();
+    this.golfLabelLayer?.remove();
+    this.hud?.remove();
+    this.startCount?.remove();
+    this.winBanner?.remove();
+    this.overlay?.remove();
+    this.exitDialog?.remove();
+    this.gamePanel?.remove();
+    this.gamePanelTip?.remove();
     for (const o of this.owned) o.dispose();
     this.owned.length = 0;
     this.scene.clear();
   }
 }
 
-export const christmasTree9: ParticleScene = {
+export const christmasTree13: ParticleScene = {
   meta: {
-    id: 'tree9',
-    title: '圣诞树 09',
+    id: 'tree13',
+    title: '2026圣诞快乐呀',
     subtitle: '暗夜荧光 · 灯串与飘雪',
     accent: '#5fe3a1',
     hint: '按住拖动可以旋转 · 移动鼠标画面会跟着动',
     hintTouch: '按住拖动可以旋转 · 画面会跟着手指走',
     intro: 0,
+    guidePrompt: true,
   },
   create: (q) => new TreeInstance(q),
 };

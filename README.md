@@ -1,4 +1,4 @@
-# 婷婷的礼物合集
+# 给婷婷的礼物集
 
 纯代码生成的粒子图案集合，没有任何贴图。首页每张卡片里的画面就是实时渲染的本体，点进去是同一个画面放大到全屏。
 
@@ -38,8 +38,7 @@ src/
     quality.ts   质量档位（粒子数、辉光、内部分辨率、动画速度）
   scenes/
     types.ts     ParticleScene 接口 —— 新增图案只要实现它
-    tree.ts      圣诞树 01（已验收的效果备份，渲染参数不再改动）
-    tree2.ts     圣诞树 02（当前在调的版本）
+    tree13.ts    2026圣诞快乐呀（当前在调的版本）
     index.ts     注册表
   ui/
     gallery.ts   卡片 DOM、IntersectionObserver 可见性、rect 同步
@@ -68,7 +67,7 @@ export interface ParticleScene {
 
 ## 效果版本备份
 
-动效调参容易连带改味，所以已验收的效果用**复制模块文件**的方式冻结保留：`cp src/scenes/tree2.ts src/scenes/tree3.ts`，把 `meta.id` 和 `meta.title` 的编号一起递增（`tree3` / `圣诞树 03`），旧文件从此不再动渲染参数，所有调整只落在最新一份上。`REGISTRY` 按编号升序排列，首页从左到右就是版本时间线。
+动效调参容易连带改味，所以已验收的效果过去用**复制模块文件**的方式冻结保留（如 `cp src/scenes/tree12.ts src/scenes/tree13.ts` 并递增 `meta.id` / `meta.title`）。当前 `src/scenes/` 只保留 `tree13.ts`（2026圣诞快乐呀），`REGISTRY` 中也只注册这一版。
 
 ## 质量档位
 
