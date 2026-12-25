@@ -18,6 +18,26 @@ npm run preview  # 预览构建产物
 - `?demo=3` —— 克隆出 3 张卡片，用来压测多 slot 调度和显存
 - 开发模式下 `window.__stage` 暴露渲染器，可直接读 `__stage.slots` 里的 rect / alpha / 内部分辨率
 
+## 桌面应用（Tauri）
+
+`src-tauri/` 用 Tauri 2 复用了同一份 `dist/` 产物，把它包成原生桌面窗口。前端代码与网页版完全共用，壳只多做三件事：按主显示器居中窗口、页面加载后禁用右键菜单与 F5 / Ctrl+R 刷新、发布版不弹控制台。
+
+```bash
+npm run app:dev    # 启动桌面窗口（带热更新）
+npm run app:build  # 构建 exe 与 NSIS 安装包
+```
+
+产物：
+
+- `src-tauri/target/release/gifts-for-ting.exe` —— 免安装单文件，双击即可运行
+- `src-tauri/target/release/bundle/nsis/GiftsForTing_0.1.0_x64-setup.exe` —— 安装包（当前用户安装，不需管理员）
+
+体积：安装包约 36 MB、单文件 exe 约 38 MB。外壳本体只有几 MB，大头是 `src/assets/*.bin` 点云数据（原始 99 MB，打包时压缩）。Windows 11 自带 WebView2 运行时，无需随包分发；Win10 未装 WebView2 时安装包会自动引导安装。
+
+图标源文件是 `src-tauri/icons/app-icon.svg`，改完执行 `npx tauri icon src-tauri/icons/app-icon.svg -o src-tauri/icons` 重新生成全套图标。
+
+构建环境需要 Rust（MSVC 工具链）和 VS Build Tools；`package.json` 里的 `@tauri-apps/cli` 只用来调起构建。
+
 ## 架构
 
 全站只有**一个** `WebGLRenderer` 和一个 `<canvas>`（`position: fixed` 铺满视口，`pointer-events: none`）。每张卡片是一个 **slot**：

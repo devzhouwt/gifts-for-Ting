@@ -1,0 +1,106 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#0c1b1a"/>
+      <stop offset="1" stop-color="#05080d"/>
+    </linearGradient>
+    <radialGradient id="halo" cx="0.5" cy="0.42" r="0.55">
+      <stop offset="0" stop-color="#2ecf8a" stop-opacity="0.34"/>
+      <stop offset="0.55" stop-color="#1a8f6a" stop-opacity="0.10"/>
+      <stop offset="1" stop-color="#000000" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="starGlow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#ffe9a8" stop-opacity="0.95"/>
+      <stop offset="0.4" stop-color="#ffc95c" stop-opacity="0.45"/>
+      <stop offset="1" stop-color="#ffc95c" stop-opacity="0"/>
+    </radialGradient>
+    <filter id="soft" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur stdDeviation="5"/>
+    </filter>
+  </defs>
+
+  <rect width="1024" height="1024" rx="228" fill="url(#bg)"/>
+  <rect width="1024" height="1024" rx="228" fill="url(#halo)"/>
+
+  <!-- 粒子圣诞树：由下往上逐层收窄 -->
+  <g fill="#5fe6ad">
+    <circle cx="512" cy="838" r="13"/>
+    <circle cx="462" cy="838" r="10"/><circle cx="562" cy="838" r="10"/>
+    <circle cx="412" cy="838" r="8"/><circle cx="612" cy="838" r="8"/>
+    <circle cx="362" cy="836" r="7"/><circle cx="662" cy="836" r="7"/>
+
+    <circle cx="512" cy="768" r="13"/>
+    <circle cx="462" cy="770" r="11"/><circle cx="562" cy="770" r="11"/>
+    <circle cx="412" cy="770" r="9"/><circle cx="612" cy="770" r="9"/>
+    <circle cx="362" cy="768" r="8"/><circle cx="662" cy="768" r="8"/>
+    <circle cx="318" cy="766" r="6"/><circle cx="706" cy="766" r="6"/>
+
+    <circle cx="512" cy="698" r="13"/>
+    <circle cx="464" cy="700" r="11"/><circle cx="560" cy="700" r="11"/>
+    <circle cx="416" cy="700" r="9"/><circle cx="608" cy="700" r="9"/>
+    <circle cx="372" cy="698" r="8"/><circle cx="652" cy="698" r="8"/>
+    <circle cx="332" cy="696" r="6"/><circle cx="692" cy="696" r="6"/>
+
+    <circle cx="512" cy="628" r="12"/>
+    <circle cx="468" cy="630" r="10"/><circle cx="556" cy="630" r="10"/>
+    <circle cx="426" cy="630" r="9"/><circle cx="598" cy="630" r="9"/>
+    <circle cx="386" cy="628" r="7"/><circle cx="638" cy="628" r="7"/>
+    <circle cx="350" cy="626" r="5"/><circle cx="674" cy="626" r="5"/>
+
+    <circle cx="512" cy="560" r="12"/>
+    <circle cx="472" cy="562" r="10"/><circle cx="552" cy="562" r="10"/>
+    <circle cx="434" cy="562" r="8"/><circle cx="590" cy="562" r="8"/>
+    <circle cx="398" cy="560" r="7"/><circle cx="626" cy="560" r="7"/>
+
+    <circle cx="512" cy="494" r="11"/>
+    <circle cx="476" cy="496" r="9"/><circle cx="548" cy="496" r="9"/>
+    <circle cx="442" cy="496" r="8"/><circle cx="582" cy="496" r="8"/>
+    <circle cx="410" cy="494" r="6"/><circle cx="614" cy="494" r="6"/>
+
+    <circle cx="512" cy="430" r="10"/>
+    <circle cx="480" cy="432" r="8"/><circle cx="544" cy="432" r="8"/>
+    <circle cx="450" cy="432" r="7"/><circle cx="574" cy="432" r="7"/>
+
+    <circle cx="512" cy="368" r="9"/>
+    <circle cx="484" cy="370" r="7"/><circle cx="540" cy="370" r="7"/>
+
+    <circle cx="512" cy="310" r="8"/>
+  </g>
+
+  <!-- 金色点缀 -->
+  <g fill="#ffd27a">
+    <circle cx="445" cy="742" r="7"/>
+    <circle cx="584" cy="676" r="7"/>
+    <circle cx="470" cy="604" r="6"/>
+    <circle cx="552" cy="532" r="6"/>
+    <circle cx="488" cy="466" r="5"/>
+    <circle cx="534" cy="400" r="5"/>
+  </g>
+
+  <!-- 树干 -->
+  <g fill="#c8964a">
+    <circle cx="494" cy="904" r="9"/>
+    <circle cx="530" cy="904" r="9"/>
+    <circle cx="512" cy="916" r="9"/>
+  </g>
+
+  <!-- 顶星 -->
+  <circle cx="512" cy="196" r="98" fill="url(#starGlow)"/>
+  <path d="M512 118 L535 176 L598 180 L549 219 L566 282 L512 246 L458 282 L475 219 L426 180 L489 176 Z" fill="#ffe08a"/>
+
+  <!-- 飘落星点 -->
+  <g fill="#ffe9b8">
+    <circle cx="272" cy="252" r="5" opacity="0.8"/>
+    <circle cx="766" cy="208" r="4" opacity="0.7"/>
+    <circle cx="806" cy="430" r="4" opacity="0.55"/>
+    <circle cx="226" cy="466" r="3.5" opacity="0.55"/>
+    <circle cx="836" cy="620" r="3" opacity="0.45"/>
+    <circle cx="196" cy="652" r="3" opacity="0.45"/>
+  </g>
+  <g fill="#5fe6ad" opacity="0.55" filter="url(#soft)">
+    <circle cx="512" cy="260" r="70"/>
+  </g>
+
+  <!-- 内描边高光 -->
+  <rect x="4" y="4" width="1016" height="1016" rx="224" fill="none" stroke="#9ff0cd" stroke-opacity="0.14" stroke-width="8"/>
+</svg>

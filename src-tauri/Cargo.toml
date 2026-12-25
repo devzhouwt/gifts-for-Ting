@@ -1,0 +1,20 @@
+[package]
+name = "gifts-for-ting"
+version = "0.1.0"
+edition = "2021"
+description = "给婷婷的礼物集"
+rust-version = "1.77.2"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+
+# 以体积优先的发布配置：桌面端应用不需要极致运行速度，换更小的安装包。
+[profile.release]
+panic = "abort"
+codegen-units = 1
+lto = true
+opt-level = "s"
+strip = true
