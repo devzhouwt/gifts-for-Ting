@@ -122,6 +122,7 @@ import santaRetreatPointsUrl from '../assets/santa-retreat-points-tree8.bin?url'
 import santaTurnPointsUrl from '../assets/santa-reindeer-turn-points.bin?url';
 import santaTakeoffPointsUrl from '../assets/santa-takeoff-points.bin?url';
 import santaGamePointsUrl from '../assets/santa-game-points.bin?url';
+import { tree13Preloader } from './tree13Assets';
 
 /* ---------------- 树形参数 ---------------- */
 const TIP_Y = 3.35;
@@ -351,6 +352,10 @@ interface StoredPanelState {
   phases?: Partial<Record<Tree8PhaseKey, unknown>>;
   /** 调参面板「礼盒显示」开关（默认开）：关闭后圣诞树上不显示任何礼盒 */
   gifts?: unknown;
+  /** 纯享调参面板「粉色雪花」开关（默认关） */
+  pureSnowPink?: unknown;
+  /** 纯享调参面板「紫色圣诞树」开关（默认关） */
+  pureTreePurple?: unknown;
 }
 
 function readStoredPanel(): StoredPanelState {
@@ -395,11 +400,40 @@ function loadGiftVisible(): boolean {
 /** 调参面板「礼盒显示」开关的模块级状态（本地持久化；改后当前场景立即生效） */
 let treeGiftVisible = loadGiftVisible();
 
+/** 纯享模式颜色开关默认值：粉色雪花、紫色圣诞树都默认关闭（保持经典的白雪绿树） */
+const PURE_SNOW_PINK_DEFAULT = false;
+const PURE_TREE_PURPLE_DEFAULT = false;
+
+interface PureThemeState {
+  /** 粉色雪花 */
+  snowPink: boolean;
+  /** 紫色圣诞树 */
+  treePurple: boolean;
+}
+
+function loadPureTheme(): PureThemeState {
+  const s = readStoredPanel();
+  return {
+    snowPink: typeof s.pureSnowPink === 'boolean' ? s.pureSnowPink : PURE_SNOW_PINK_DEFAULT,
+    treePurple: typeof s.pureTreePurple === 'boolean' ? s.pureTreePurple : PURE_TREE_PURPLE_DEFAULT,
+  };
+}
+
+/** 纯享调参面板「粉色雪花 / 紫色圣诞树」两个独立开关的模块级状态（本地持久化；立即生效） */
+const pureTheme: PureThemeState = loadPureTheme();
+
 function savePanelState(snow: Tree8SnowParams, phases: Tree8PhaseState): void {
   try {
     window.localStorage.setItem(
       PANEL_STORAGE_KEY,
-      JSON.stringify({ v: PANEL_VERSION, snow, phases, gifts: treeGiftVisible }),
+      JSON.stringify({
+        v: PANEL_VERSION,
+        snow,
+        phases,
+        gifts: treeGiftVisible,
+        pureSnowPink: pureTheme.snowPink,
+        pureTreePurple: pureTheme.treePurple,
+      }),
     );
   } catch {
     // 隐私模式/存储被禁用时只保留本次会话状态
@@ -3927,7 +3961,10 @@ class TreeInstance implements SceneInstance {
     // 详情页（非缩略图）：调参面板只在纯享模式构建（普通流程不显示任何调参面板）；缩略图不建；
     // 帧数据也只在详情页后台预取
     if (!thumb) {
-      if (this.pureMode) this.buildPanel();
+      if (this.pureMode) {
+        this.buildPanel();
+        this.applyPureTheme();
+      }
       this.loadSanta();
       this.bgm = mountChristmasBgm();
       // 是否开启引导已在进入场景前弹窗选过，这里取走选择结果（纯享模式始终不开启引导）
@@ -4192,6 +4229,72 @@ class TreeInstance implements SceneInstance {
       content.appendChild(row);
     }
 
+    // 颜色开关：粉色雪花 / 紫色圣诞树，两个独立开关（可同时开或只开其一，立即生效并记住选择）
+    const themeTogglePaints: Array<() => void> = [];
+    {
+      const addThemeToggle = (
+        role: string,
+        label: string,
+        descText: string,
+        key: keyof PureThemeState,
+      ) => {
+        const row = document.createElement('div');
+        row.style.cssText = 'margin-bottom:6px;padding-bottom:5px;border-bottom:1px solid rgba(95,227,161,.18);';
+        const head = document.createElement('div');
+        head.style.cssText = 'display:flex;justify-content:space-between;gap:8px;align-items:center;';
+        const name = document.createElement('span');
+        name.textContent = label;
+        name.style.cssText = 'cursor:help;border-bottom:1px dotted rgba(95,227,161,.45);';
+        const sw = document.createElement('span');
+        sw.dataset.role = role;
+        sw.style.cssText =
+          'flex:none;cursor:pointer;font-size:10px;line-height:1.5;padding:0 9px;' +
+          'border:1px solid rgba(95,227,161,.35);border-radius:999px;';
+        const paint = () => {
+          sw.textContent = pureTheme[key] ? '开' : '关';
+          sw.style.color = pureTheme[key] ? '#5fe3a1' : '#6d857c';
+        };
+        paint();
+        themeTogglePaints.push(paint);
+        sw.addEventListener('click', () => {
+          pureTheme[key] = !pureTheme[key];
+          for (const p of themeTogglePaints) p();
+          this.applyPureTheme();
+          savePanelState(this.snowParams, phaseState);
+        });
+        const desc = document.createElement('div');
+        desc.textContent = descText;
+        desc.style.cssText =
+          'display:none;color:#7fae98;font-size:10px;line-height:1.5;margin-top:3px;padding-right:2px;';
+        name.addEventListener('click', () => {
+          const open = desc.style.display === 'none';
+          desc.style.display = open ? 'block' : 'none';
+          name.style.color = open ? '#5fe3a1' : '';
+        });
+        row.addEventListener('pointerenter', (e) => {
+          if (e.pointerType === 'mouse') showTip(row, descText);
+        });
+        row.addEventListener('pointerleave', (e) => {
+          if (e.pointerType === 'mouse') hideTip();
+        });
+        head.append(name, sw);
+        row.append(head, desc);
+        content.appendChild(row);
+      };
+      addThemeToggle(
+        'toggle-pink-snow',
+        '粉色雪花',
+        '默认关闭。开启后雪花与树上积雪变为粉色；关闭恢复白色。可与「紫色圣诞树」同时开启或只开其一。',
+        'snowPink',
+      );
+      addThemeToggle(
+        'toggle-purple-tree',
+        '紫色圣诞树',
+        '默认关闭。开启后圣诞树针叶变为紫色（露出雪面的针叶显紫，转动甩掉积雪后最明显）；关闭恢复绿色。可与「粉色雪花」同时开启或只开其一。',
+        'treePurple',
+      );
+    }
+
     const sliderSyncs: Array<() => void> = [];
     const rows: Array<{
       key: keyof typeof P;
@@ -4317,7 +4420,7 @@ class TreeInstance implements SceneInstance {
     resetBtn.addEventListener('pointerenter', (e) => {
       resetBtn.style.color = '#5fe3a1';
       resetBtn.style.borderColor = 'rgba(95,227,161,.75)';
-      if (e.pointerType === 'mouse') showTip(resetBtn, '把积雪/甩雪参数和礼盒显示恢复为默认值');
+      if (e.pointerType === 'mouse') showTip(resetBtn, '把积雪/甩雪参数、礼盒显示与颜色开关恢复为默认值');
     });
     resetBtn.addEventListener('pointerleave', (e) => {
       resetBtn.style.color = '';
@@ -4329,9 +4432,13 @@ class TreeInstance implements SceneInstance {
       Object.assign(phaseState, PHASE_DEFAULTS);
       this.giftsVisible = GIFT_VISIBLE_DEFAULT;
       treeGiftVisible = GIFT_VISIBLE_DEFAULT;
+      pureTheme.snowPink = PURE_SNOW_PINK_DEFAULT;
+      pureTheme.treePurple = PURE_TREE_PURPLE_DEFAULT;
       clearPanelState();
       for (const sync of sliderSyncs) sync();
       for (const paint of this.giftTogglePaints) paint();
+      for (const paint of themeTogglePaints) paint();
+      this.applyPureTheme();
       hideTip();
     });
     content.appendChild(resetBtn);
@@ -4899,6 +5006,11 @@ class TreeInstance implements SceneInstance {
     }
   }
 
+  /** 纯享模式配色：按「紫色圣诞树 / 粉色雪花」两个独立开关应用当前主题 */
+  private applyPureTheme(): void {
+    this.setTheme(pureTheme.treePurple, pureTheme.snowPink);
+  }
+
   /** 出场/对话/魔法过渡期间暂停自然积雪回补：甩净触发的圣诞老人流程全程保持无雪直到选择完成 */
   private snowRefillPaused(): boolean {
     if (this.magic) return true;
@@ -5332,11 +5444,8 @@ class TreeInstance implements SceneInstance {
 
   /** 构造时后台拉取并解析帧数据，就绪后若已有挂起的触发就立刻开演 */
   private loadSanta(): void {
-    fetch(santaPointsUrl)
-      .then((r) => {
-        if (!r.ok) throw new Error(`HTTP ${r.status}`);
-        return r.arrayBuffer();
-      })
+    tree13Preloader
+      .fetchAsset(santaPointsUrl)
       .then((buf) => {
         this.santaData = parseSantaBin(buf);
         this.santaReady = true;
@@ -5355,11 +5464,8 @@ class TreeInstance implements SceneInstance {
         this.maybeEnterPureFinal();
       });
     // 抛礼物衔接段独立加载：失败只少一段衔接动画，出场照常
-    fetch(santaThrowPointsUrl)
-      .then((r) => {
-        if (!r.ok) throw new Error(`HTTP ${r.status}`);
-        return r.arrayBuffer();
-      })
+    tree13Preloader
+      .fetchAsset(santaThrowPointsUrl)
       .then((buf) => {
         this.throwData = parseSantaBin(buf);
         // 阶段七需要在树上恢复静态装饰礼盒，因此收尾阶段同样补建抛礼层
@@ -5374,11 +5480,8 @@ class TreeInstance implements SceneInstance {
         this.maybeEnterPureFinal();
       });
     // 施法段（2-2 综合视频）独立加载：失败则施法期间停在第一部分末帧，流程照常
-    fetch(santaCastPointsUrl)
-      .then((r) => {
-        if (!r.ok) throw new Error(`HTTP ${r.status}`);
-        return r.arrayBuffer();
-      })
+    tree13Preloader
+      .fetchAsset(santaCastPointsUrl)
       .then((buf) => {
         this.castData = parseSantaBin(buf);
         if (this.santaGroup && !this.ending && !this.endingLeave && !this.castPts) this.buildCastStage(this.castData);
@@ -5387,11 +5490,8 @@ class TreeInstance implements SceneInstance {
         console.warn('santa-cast-points.bin 加载失败，施法动画不可用', err);
       });
     // 退场段（撤退/圣诞老人退场/1）独立加载：失败则抛礼物末帧后不再退场，流程照常
-    fetch(santaRetreatPointsUrl)
-      .then((r) => {
-        if (!r.ok) throw new Error(`HTTP ${r.status}`);
-        return r.arrayBuffer();
-      })
+    tree13Preloader
+      .fetchAsset(santaRetreatPointsUrl)
       .then((buf) => {
         this.retreatData = parseSantaBin(buf);
         if (this.santaGroup && !this.ending && !this.endingLeave && !this.retreatPts) this.buildRetreatStage(this.retreatData);
@@ -5401,11 +5501,8 @@ class TreeInstance implements SceneInstance {
         console.warn('santa-retreat-points.bin 加载失败，退场动画不可用', err);
       });
     // 驯鹿转身段独立加载：失败则退场末帧保留原样（旧驯鹿不裁），只是不转身
-    fetch(santaTurnPointsUrl)
-      .then((r) => {
-        if (!r.ok) throw new Error(`HTTP ${r.status}`);
-        return r.arrayBuffer();
-      })
+    tree13Preloader
+      .fetchAsset(santaTurnPointsUrl)
       .then((buf) => {
         this.turnData = parseSantaBin(buf);
         if (this.santaGroup && !this.ending && !this.endingLeave && !this.turnPts) this.buildTurnStage(this.turnData);
@@ -5414,11 +5511,8 @@ class TreeInstance implements SceneInstance {
         console.warn('santa-reindeer-turn-points.bin 加载失败，驯鹿转身动画不可用', err);
       });
     // 起飞撤离段独立加载：失败则转身末帧照常停驻，不起飞
-    fetch(santaTakeoffPointsUrl)
-      .then((r) => {
-        if (!r.ok) throw new Error(`HTTP ${r.status}`);
-        return r.arrayBuffer();
-      })
+    tree13Preloader
+      .fetchAsset(santaTakeoffPointsUrl)
       .then((buf) => {
         this.takeoffData = parseSantaBin(buf);
         if (this.santaGroup && !this.ending && !this.endingLeave && !this.takeoffPts) this.buildTakeoffStage(this.takeoffData);
@@ -5427,11 +5521,8 @@ class TreeInstance implements SceneInstance {
         console.warn('santa-takeoff-points.bin 加载失败，起飞撤离动画不可用', err);
       });
     // 返场追加动画段独立加载：失败则气泡淡出后保持原返场站定层
-    fetch(santaGamePointsUrl)
-      .then((r) => {
-        if (!r.ok) throw new Error(`HTTP ${r.status}`);
-        return r.arrayBuffer();
-      })
+    tree13Preloader
+      .fetchAsset(santaGamePointsUrl)
       .then((buf) => {
         this.gameData = parseSantaBin(buf);
         if ((this.ph.return || this.ph.game) && this.santaGroup && !this.gamePts) {
