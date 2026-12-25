@@ -27,6 +27,8 @@ npm run app:dev    # 启动桌面窗口（带热更新）
 npm run app:build  # 构建 exe 与 NSIS 安装包
 ```
 
+Windows 下也可以直接双击项目根目录的 `build.bat`：自动同步依赖并打包，完成后打开安装包所在目录。
+
 产物：
 
 - `src-tauri/target/release/gifts-for-ting.exe` —— 免安装单文件，双击即可运行
