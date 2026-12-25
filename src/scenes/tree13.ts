@@ -161,7 +161,7 @@ const GAME_ACCEL_OUT = 0.5;
 const WIN_BANNER_MS = 1300;
 // 阶段六两关胜利奖励：圣诞徽章（第 1 关「诞」、第 2 关「快」），替换原先的神秘礼盒
 const WIN_GIFTS = [
-  { id: 'badge-dan', name: '诞', desc: '稳住别慌，礼盒稳稳撑到钟响！', tag: '第 1 关', title: '获得圣诞徽章', image: badgeDanUrl },
+  { id: 'badge-dan', name: '诞', desc: '稳住别慌，礼盒稳稳当当！', tag: '第 1 关', title: '获得圣诞徽章', image: badgeDanUrl },
   { id: 'badge-kuai', name: '快', desc: '风火轮都转冒烟了，还搁这【快】呢？', tag: '第 2 关', title: '获得圣诞徽章', image: badgeKuaiUrl },
 ];
 for (const g of WIN_GIFTS) GIFT_ITEMS[g.id] = { id: g.id, name: g.name, desc: g.desc, tag: g.tag, image: g.image };
@@ -209,8 +209,8 @@ interface GolfConfig {
 const GOLF_LEVELS = [{ tol: 2 }, { tol: 1 }] as const;
 /** 高尔夫两关首次胜利奖励：第 1 关圣诞徽章「乐」、第 2 关最后一个艺术字「闫」 */
 const GOLF_WIN_GIFTS = [
-  { id: 'badge-le', title: '获得圣诞徽章', desc: '第一杆就命中，今天的「乐」子有着落啦！' },
-  { id: 'art-yan', title: '获得艺术字', desc: '闫出必行！！' },
+  { id: 'badge-le', title: '获得圣诞徽章', desc: '第一关拿捏🤏，今天的「乐」子有着落啦！' },
+  { id: 'art-yan', title: '获得艺术字', desc: '闫出必行！！（那你看）' },
 ] as const;
 const GOLF_DEFAULT: GolfConfig = { power: 3.0, minTarget: 12, maxTarget: 22 };
 const GOLF_LIMITS = {
@@ -1634,7 +1634,7 @@ const GAME_RULES_TALK_LINES = [
   '那就先这样叭！',
   '难得过节，我们来玩点小游戏吧！',
   '如果你赢了，有小奖励哦~',
-  '游戏的名字叫做，【保护礼盒】',
+  '游戏的名字叫做【保护礼盒】',
   '游戏开始后，我会控制圣诞树旋转并试图让圣诞树上的礼盒被甩落',
   '你需要通过反向旋转圣诞树来控制旋转速度不让礼盒掉落',
   '如果礼盒坚持到指定时间，则视为你胜利，否则倒计时结束前礼盒被甩落，则视为我胜利。',
