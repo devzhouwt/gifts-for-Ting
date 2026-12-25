@@ -5,7 +5,9 @@
   "type": "module",
   "description": "粒子图案画廊 · Three.js 单上下文多视口渲染",
   "scripts": {
+    "predev": "node scripts/gen-asset-manifest.mjs",
     "dev": "vite",
+    "prebuild": "node scripts/gen-asset-manifest.mjs",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "tauri": "tauri",
