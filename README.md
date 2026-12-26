@@ -122,9 +122,11 @@ npm run work:new -- mywork "我的新作品"
 
 | | 网页版 | exe（Tauri） |
 | --- | --- | --- |
-| 卡带文件 | IndexedDB `gifts-shell` → `files` 仓库，键 `${workId}/${path}` | `%APPDATA%/com.gifts4ting.app/cartridges/<id>/…` |
-| 安装记录 / 设置 | IndexedDB `kv`：`installed`、`settings`、`save:<id>` | `shell/installed.json`、`shell/settings.json`、`saves/<id>/save.json` |
+| 卡带文件 | IndexedDB `gifts-shell` → `files` 仓库，键 `${workId}/${path}` | `<exe 所在目录>/app-data/cartridges/<id>/…` |
+| 安装记录 / 设置 / 存档 | IndexedDB `kv`：`installed`、`settings`、`save:<id>` | `app-data/shell/installed.json`、`app-data/shell/settings.json`、`app-data/saves/<id>/save.json` |
 
+- exe 端数据全部放在**程序目录内部的 `app-data/`**（与 exe 同级，便携管理；WebView2 的页面缓存也在其中），不占用 C 盘用户目录。若 exe 所在目录不可写（例如装进 Program Files），会自动回退到系统默认的 `%APPDATA%\com.gifts4ting.app`。
+- 从旧版本升级时，首次启动会把原先放在 `%APPDATA%\com.gifts4ting.app` 的卡带与存档搬到 `app-data/`，并清理旧的 `%LOCALAPPDATA%\com.gifts4ting.app` 缓存目录。
 - 双端共用 `CartridgeStore` 接口（`src/cartridge/store.ts`），注册表与 UI 不需要区分平台。
 - 每部作品存档独立：`save:<id>`（exe 为 `saves/<id>/save.json`）。背包道具存在该作品的 `__gifts` 键下，作品自己的进度键（如 tree13 的面板设置、关卡进度）也各归各的。
 - 首次升级自动迁移旧版本 localStorage：`gifts-for-Ting:backpack` 拆回各自作品的 `__gifts`，`tree13-panel` / `tree10-level` / `bgm-paused` 迁到 tree13 存档；迁移只执行一次（`settings['legacy.migrated'] = '1'`）。

@@ -31,18 +31,88 @@ fn center_on_primary(window: &tauri::WebviewWindow) {
 }
 
 /* ==================== 卡带存储（exe 端真实文件目录） ====================
- * 应用数据目录（Windows：%APPDATA%\com.gifts4ting.app）：
+ * 应用数据目录位于 exe 同级的 app-data/（由 tauri.conf.json 的 appDirectoriesOverride 指定，
+ * 若 exe 目录不可写则回退到系统默认的 %APPDATA%\com.gifts4ting.app）：
  *   cartridges/<workId>/...        每部作品解包后的卡带文件（与宿主默认模板）
  *   saves/<workId>/save.json       每部作品独立的存档
  *   shell/installed.json           已安装作品索引
  *   shell/settings.json            宿主设置（Gitee 仓库、迁移标记等）
+ *   EBWebView/ 等                   WebView2 的页面缓存与配置
  * 所有路径在 Rust 侧再次做安全校验（只允许普通路径段，拒绝 .. 与绝对路径）。
  */
+
+/// exe 同级的便携数据目录名（与 tauri.conf.json 的 appDirectoriesOverride 保持一致）
+const PORTABLE_DATA_DIR: &str = "app-data";
+/// 旧版本存放在 C 盘的应用标识目录（%APPDATA% / %LOCALAPPDATA% 下）
+const LEGACY_APP_DIR: &str = "com.gifts4ting.app";
 
 fn app_root(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     app.path()
         .app_data_dir()
         .map_err(|e| format!("无法定位应用数据目录：{e}"))
+}
+
+/// 尝试在 exe 同级创建并验证可写的 app-data 目录；不可写时返回 None（回退到系统默认目录）
+fn prepare_portable_root() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let root = exe.parent()?.join(PORTABLE_DATA_DIR);
+    fs::create_dir_all(&root).ok()?;
+    let probe = root.join(".write-test");
+    fs::write(&probe, b"ok").ok()?;
+    let _ = fs::remove_file(&probe);
+    Some(root)
+}
+
+fn copy_dir_all(from: &Path, to: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(to)?;
+    for entry in fs::read_dir(from)? {
+        let entry = entry?;
+        let dest = to.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_dir_all(&entry.path(), &dest)?;
+        } else {
+            fs::copy(entry.path(), &dest)?;
+        }
+    }
+    Ok(())
+}
+
+/// 旧版本把卡带/存档放在 C 盘（%APPDATA%\com.gifts4ting.app，WebView2 缓存在 %LOCALAPPDATA%）；
+/// 现在统一放到 exe 同级的 app-data/。首次启动时把旧数据搬过来，成功后删除 C 盘旧目录。
+fn migrate_legacy_data(portable_root: &Path) {
+    let shell_marker = portable_root.join("shell").join("installed.json");
+    if let Some(legacy) = std::env::var_os("APPDATA").map(|d| PathBuf::from(d).join(LEGACY_APP_DIR)) {
+        if legacy.exists() && legacy != portable_root {
+            let mut reusable = shell_marker.exists();
+            if !reusable {
+                let has_legacy_data = ["cartridges", "saves", "shell"]
+                    .iter()
+                    .any(|d| legacy.join(d).exists());
+                if has_legacy_data {
+                    // 旧数据搬到便携目录；中途失败时保留旧目录，下次启动重试
+                    reusable = true;
+                    for dir in ["cartridges", "saves", "shell"] {
+                        let from = legacy.join(dir);
+                        if from.exists() && copy_dir_all(&from, &portable_root.join(dir)).is_err() {
+                            reusable = false;
+                            break;
+                        }
+                    }
+                }
+            }
+            if reusable {
+                let _ = fs::remove_dir_all(&legacy);
+            }
+        }
+    }
+    // 旧版 WebView2 缓存目录：纯缓存，无需迁移，直接删除
+    if let Some(legacy_cache) =
+        std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join(LEGACY_APP_DIR))
+    {
+        if legacy_cache.exists() && !portable_root.starts_with(&legacy_cache) {
+            let _ = fs::remove_dir_all(&legacy_cache);
+        }
+    }
 }
 
 fn safe_work_id(work_id: &str) -> Result<&str, String> {
@@ -224,6 +294,14 @@ fn cartridge_delete_text(app: tauri::AppHandle, key: String) -> Result<(), Strin
 }
 
 fn main() {
+    // 便携化：卡带与存档放在 exe 同级的 app-data/ 里；如果 exe 所在目录不可写（如装到 Program Files），
+    // 则取消覆盖、回退到系统默认的 AppData 目录，保证应用仍可运行。
+    let mut context = tauri::generate_context!();
+    match prepare_portable_root() {
+        Some(root) => migrate_legacy_data(&root),
+        None => context.config_mut().app.app_directories_override = None,
+    }
+
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
             cartridge_read_file,
@@ -246,6 +324,6 @@ fn main() {
                 let _ = webview.eval(DESKTOP_POLISH);
             }
         })
-        .run(tauri::generate_context!())
+        .run(context)
         .expect("启动应用失败");
 }

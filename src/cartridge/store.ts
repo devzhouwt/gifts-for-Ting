@@ -1,7 +1,7 @@
 /**
  * 宿主统一存储：
  * - 网页版：IndexedDB 虚拟目录（workFiles 按 `workId/path` 存文件、kv 存索引/设置/各作品存档）；
- * - exe（Tauri）：真实文件目录（应用数据目录下的 cartridges/<workId>/、saves/<workId>/save.json、shell/*.json）。
+ * - exe（Tauri）：真实文件目录（exe 同级的 app-data/ 下 cartridges/<workId>/、saves/<workId>/save.json、shell/*.json）。
  * 两边对上层暴露同一套 CartridgeStore 接口。
  */
 import { invoke } from '@tauri-apps/api/core';
