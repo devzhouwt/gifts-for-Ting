@@ -33,7 +33,8 @@
  *    → enterPhaseGifts 进入阶段四/跳过。
  *
  * ④ 阶段四 · 抛礼、互动礼盒与退场（santaStage='rest' 静 SANTA_REST_GAP 2.0s → 'throw'）：
- *    3 轮循环：每轮从剩余互动方式里随机取 2 种（强制「圣」在前两轮内出现）；本轮 pickGiftRoles 把 2 种掉落条件
+ *    每次进场从未获得对应道具的互动方式里随机取 2 种，不足 2 种时从全部 6 种里随机补足（两只礼盒互动方式不重复）；
+ *    pickGiftRoles 把 2 种掉落条件
  *    （点击 / 同向快转 ≥5 持续 0.5s / 左右反复甩 / 上下反复摇 3 次 / 积雪压落 / 星冠）随机配给 2 只互动礼盒，
  *    具体道具按 ROLE_ART 固定绑定互动方式；openGift 入奖励队列由 pumpRewardQueue 逐个弹；
  *    星冠凝实（STAR_COND_GAP 30s + STAR_COND_IN 2.4s，或抛礼物时刻 triggerThrowStar 提前）后点击
@@ -96,33 +97,47 @@
  * （santaShown / santaReturned / gameOn）随重建实例重置，画廊↔详情往返即可重看整段流程。
  */
 import * as THREE from 'three';
-import { motionOf, reducedMotion, type Quality } from '../core/quality';
-import type { FrameCtx, ParticleScene, SceneInstance } from './types';
-import { GIFT_ITEMS, showGiftReward, type GiftRewardHandle } from '../ui/giftReward';
-import { clearAllGifts, findProp, hasGift, hasGiftInAnyWork } from '../ui/backpack';
-import { mountChristmasBgm, type SceneBgmHandle } from '../ui/sceneBgm';
-import artZhouUrl from '../assets/art-words/zhou.webp?url';
-import artTingUrl from '../assets/art-words/ting.webp?url';
-import artYiUrl from '../assets/art-words/yi.webp?url';
-import artWenUrl from '../assets/art-words/wen.webp?url';
-import artTaoUrl from '../assets/art-words/tao.webp?url';
-import artYanUrl from '../assets/art-words/yan.webp?url';
-import badgeShengUrl from '../assets/badges/sheng.webp?url';
-import badgeDanUrl from '../assets/badges/dan.webp?url';
-import badgeKuaiUrl from '../assets/badges/kuai.webp?url';
-import badgeLeUrl from '../assets/badges/le.webp?url';
-import { showSantaDialog, showSantaFarewell, type SantaDialogChoice, type SantaDialogHandle, type SantaFarewellHandle } from '../ui/santaDialog';
-import { goGallery } from '../ui/router';
-import { SceneGuide, takeGuideEntryChoice, type GuideContent } from '../ui/guide';
-import { takePureModeEntry } from '../ui/pureMode';
-import santaPointsUrl from '../assets/santa-points.bin?url';
-import santaThrowPointsUrl from '../assets/santa-throw-points.bin?url';
-import santaCastPointsUrl from '../assets/santa-cast-points.bin?url';
-import santaRetreatPointsUrl from '../assets/santa-retreat-points-tree8.bin?url';
-import santaTurnPointsUrl from '../assets/santa-reindeer-turn-points.bin?url';
-import santaTakeoffPointsUrl from '../assets/santa-takeoff-points.bin?url';
-import santaGamePointsUrl from '../assets/santa-game-points.bin?url';
-import { tree13Preloader } from './tree13Assets';
+import {
+  BaseWork,
+  SceneGuide,
+  clearAllGifts,
+  findProp,
+  goGallery,
+  hasGift,
+  hasGiftInAnyWork,
+  motionOf,
+  mountBgm,
+  reducedMotion,
+  resources,
+  saveGet,
+  saveRemove,
+  saveSet,
+  showBubble,
+  showDialog,
+  showGiftReward,
+  takeGuideEntryChoice,
+  takePureModeEntry,
+  type BubbleHandle,
+  type DialogHandle,
+  type FrameCtx,
+  type GiftRewardHandle,
+  type GuideContent,
+  type Quality,
+  type SceneBgmHandle,
+  type SceneInstance,
+} from '@gift/sdk';
+
+type SantaDialogChoice = 'purple' | 'pink' | 'keep';
+const SANTA_DIALOG_LINES = [
+  '哎呀呀！今天可忙坏我了！感谢你帮我清理圣诞树上的积雪。',
+  '这颗圣诞树可是我花费很多心血制作的，但是总感觉·······',
+  '你觉不觉得这棵树颜色有点太平淡了，我们来点花样如何？',
+];
+const SANTA_DIALOG_CHOICES: Array<{ id: SantaDialogChoice; label: string; dot: string }> = [
+  { id: 'purple', label: '将圣诞树颜色变成紫色', dot: '#b078ff' },
+  { id: 'pink', label: '将雪花变成粉色', dot: '#ff8fc4' },
+  { id: 'keep', label: '我觉得现在这样就挺好的', dot: '#8fb8a4' },
+];
 
 /* ---------------- 树形参数 ---------------- */
 const TIP_Y = 3.35;
@@ -162,10 +177,9 @@ const GAME_ACCEL_OUT = 0.5;
 const WIN_BANNER_MS = 1300;
 // 阶段六两关胜利奖励：圣诞徽章（第 1 关「诞」、第 2 关「快」），替换原先的神秘礼盒
 const WIN_GIFTS = [
-  { id: 'badge-dan', name: '诞', desc: '稳住别慌，礼盒稳稳当当！', tag: '第 1 关', title: '获得圣诞徽章', image: badgeDanUrl },
-  { id: 'badge-kuai', name: '快', desc: '风火轮都转冒烟了，还搁这【快】呢？', tag: '第 2 关', title: '获得圣诞徽章', image: badgeKuaiUrl },
+  { id: 'badge-dan', name: '诞', desc: '稳住别慌，礼盒稳稳当当！', tag: '第 1 关', title: '获得圣诞徽章' },
+  { id: 'badge-kuai', name: '快', desc: '风火轮都转冒烟了，还搁这【快】呢？', tag: '第 2 关', title: '获得圣诞徽章' },
 ];
-for (const g of WIN_GIFTS) GIFT_ITEMS[g.id] = { id: g.id, name: g.name, desc: g.desc, tag: g.tag, image: g.image };
 
 /* ---------------- 阶段六 · 圣诞高尔夫（已获得「诞」「快」后再次进入阶段六触发） ---------------- */
 // 圣诞树为 0 米起点，击球道沿世界 +X 方向展开；1 米折算成 0.62 世界单位。
@@ -259,19 +273,19 @@ const GAME_LIMITS: Record<keyof GameParams, [number, number]> = {
 const LEVEL_PROGRESS_KEY = 'gifts-for-Ting:tree10-level';
 function readLevelCleared(): number {
   try {
-    const raw = localStorage.getItem(LEVEL_PROGRESS_KEY);
+    const raw = saveGet(LEVEL_PROGRESS_KEY);
     if (!raw) return 0;
     const parsed = JSON.parse(raw) as { cleared?: unknown };
     const n = Math.floor(Number(parsed.cleared));
     if (Number.isFinite(n)) return Math.min(LEVELS.length, Math.max(0, n));
   } catch {
-    /* 隐私模式或损坏的数据当没有进度 */
+    /* 损坏的数据当没有进度 */
   }
   return 0;
 }
 function saveLevelCleared(cleared: number): void {
   try {
-    localStorage.setItem(LEVEL_PROGRESS_KEY, JSON.stringify({ cleared }));
+    saveSet(LEVEL_PROGRESS_KEY, JSON.stringify({ cleared }));
   } catch {
     /* 忽略存储失败 */
   }
@@ -360,7 +374,7 @@ interface StoredPanelState {
 
 function readStoredPanel(): StoredPanelState {
   try {
-    const raw = window.localStorage.getItem(PANEL_STORAGE_KEY);
+    const raw = saveGet(PANEL_STORAGE_KEY);
     if (!raw) return {};
     const parsed: unknown = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object') return {};
@@ -424,7 +438,7 @@ const pureTheme: PureThemeState = loadPureTheme();
 
 function savePanelState(snow: Tree8SnowParams, phases: Tree8PhaseState): void {
   try {
-    window.localStorage.setItem(
+    saveSet(
       PANEL_STORAGE_KEY,
       JSON.stringify({
         v: PANEL_VERSION,
@@ -442,7 +456,7 @@ function savePanelState(snow: Tree8SnowParams, phases: Tree8PhaseState): void {
 
 function clearPanelState(): void {
   try {
-    window.localStorage.removeItem(PANEL_STORAGE_KEY);
+    saveRemove(PANEL_STORAGE_KEY);
   } catch {
     // 同上
   }
@@ -1909,7 +1923,6 @@ const REDEEM_OFFERS: readonly RedeemOffer[] = [
     needLabel: '集齐徽章 圣、诞、快、乐',
   },
 ];
-const REDEEM_WORK_ID = 'tree13';
 
 /** 圣诞兑换商店页面：点「要兑换」弹出，手动关闭后回到对话流程 */
 function showRedeemShop(onClose: () => void): RedeemShopHandle {
@@ -1997,7 +2010,7 @@ function showRedeemShop(onClose: () => void): RedeemShopHandle {
       'letter-spacing:.08em;transition:background .18s,border-color .18s,color .18s;';
 
     const paint = () => {
-      const redeemed = hasGift(REDEEM_WORK_ID, offer.itemId);
+      const redeemed = hasGift(offer.itemId);
       const total = offer.requires.length;
       const collected = offer.requires.filter((id) => hasGiftInAnyWork(id)).length;
       const ready = collected >= total;
@@ -2279,7 +2292,7 @@ const THROW_GIFT_LAND: Record<number, { y: number; az: number }> = {
   9: { y: 1.484, az: 0.531 },   // 树冠右上
 };
 const TREE_GIFT_R = 0.96;      // 礼盒锚点贴在树冠外形半径的比例（略小于外层包络）
-// 互动礼盒：每轮阶段四随机挑 2 个（3 轮共 6 种互动方式，逐轮从剩余里随机），用 3D 表面最远点采样约束
+// 互动礼盒：每次进入阶段四随机挑 2 个（6 种互动方式里优先选道具未获得的，不足再从全部方式补），用 3D 表面最远点采样约束
 // 使它们在高/低、正/背面尽量均衡分散；同一次进场内固定不变（重进场景重新随机落点）
 const SANTA_INTERACTIVE_N = 2;
 // 可点击礼盒的点击阈值：1.5s 内累计 4 次触发掉落打开，前 3 次逐级加大摇晃
@@ -2351,29 +2364,10 @@ const TREE13_GUIDES: Record<Tree13GuideKey, GuideContent> = {
     text: '选「否」可以留在最终场景继续欣赏圣诞树，选「是」返回画廊。',
   },
 };
-// 道具库/艺术字 的六幅单字艺术字：全部注册为礼物配置（兑换商店仍展示整套六幅字），
-// 但阶段四互动礼盒绑定见 ROLE_ART —— 其中「闫」已被替换，当前不参与任何互动礼盒奖励
-const ART_GIFTS = [
-  { id: 'art-zhou', name: '周', tag: '冰雪艺术字', image: artZhouUrl },
-  { id: 'art-ting', name: '婷', tag: '圣诞艺术字', image: artTingUrl },
-  { id: 'art-yi', name: '怡', tag: '冰雪艺术字', image: artYiUrl },
-  { id: 'art-wen', name: '文', tag: '圣诞艺术字', image: artWenUrl },
-  { id: 'art-tao', name: '涛', tag: '圣诞艺术字', image: artTaoUrl },
-  { id: 'art-yan', name: '闫', tag: '圣诞艺术字', image: artYanUrl },
-];
-const ART_GIFT_IDS = ART_GIFTS.map((a) => a.id);
-for (const a of ART_GIFTS) {
-  GIFT_ITEMS[a.id] = { id: a.id, name: a.name, desc: `${a.tag} · ${a.name}`, tag: a.tag, image: a.image };
-}
-// 阶段四互动礼盒的圣诞徽章奖励（道具库/艺术字 的徽章图，与背包道具共用同一道具 id）
-const BADGE_GIFTS = [
-  { id: 'badge-sheng', name: '圣', tag: '圣诞徽章', image: badgeShengUrl },
-  { id: 'badge-le', name: '乐', tag: '圣诞徽章', image: badgeLeUrl },
-];
-for (const b of BADGE_GIFTS) {
-  GIFT_ITEMS[b.id] = { id: b.id, name: b.name, desc: `${b.tag} · ${b.name}`, tag: b.tag, image: b.image };
-}
-// 互动方式 → 道具：写死固定，重进场景/刷新/重玩都不变；每次进场只随机「哪种互动方式落在哪只礼盒」。
+// 道具库/艺术字 的六幅单字艺术字 id（道具的名称/图片/描述由作品 manifest.props 声明，随机掉落时用这套顺序兜底）。
+// 阶段四互动礼盒绑定见 ROLE_ART —— 其中「闫」已被替换，当前不参与任何互动礼盒奖励
+const ART_GIFT_IDS = ['art-zhou', 'art-ting', 'art-yi', 'art-wen', 'art-tao', 'art-yan'];
+// 互动方式 → 道具：写死固定，重进场景/刷新/重玩都不变；每次进场随机「从 6 种里选哪 2 种」及「落在哪只礼盒」。
 // 左右反复摇晃 → 周，快转甩落 → 婷，点击礼盒 → 怡，积雪压落 → 文，上下反复摇晃 → 涛，
 // 隐藏星冠礼盒 → 圣诞徽章「圣」（原「闫」被替换，由高尔夫第 2 关奖励发放）
 const ROLE_ART = {
@@ -2394,107 +2388,29 @@ const PHASE4_ALL_ROLES: readonly Phase4GiftRole[] = [
   'vertical',
   'star',
 ];
-const PHASE4_ROUND_COUNT = 3;
 const PHASE4_PAIR_SIZE = 2;
-const PHASE4_ROUND_KEY = 'gifts-for-Ting:tree13-phase4';
 
-interface Phase4RoundState {
-  v: 1;
-  /** 当前轮次（0~2）：每完整通关一次推进一轮；第 3 轮通关后重新洗牌开始新一轮循环 */
-  round: number;
-  /** 3 轮各自的 2 个互动方式（6 种方式各出现一次，乱序分组） */
-  plan: Phase4GiftRole[][];
-}
-
-function shuffledPhase4Plan(): Phase4GiftRole[][] {
-  const pool = [...PHASE4_ALL_ROLES];
-  for (let i = pool.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [pool[i], pool[j]] = [pool[j], pool[i]];
+/** 本次进入场景阶段四给出的 2 种互动方式：优先从未获得对应道具的互动方式里随机取 2 种；
+ *  不足 2 种时再从全部 6 种里随机补足（已选中的不会重复，保证两只礼盒互动方式不同） */
+function pickPhase4Roles(): Phase4GiftRole[] {
+  const unowned: Phase4GiftRole[] = [];
+  const owned: Phase4GiftRole[] = [];
+  for (const role of PHASE4_ALL_ROLES) {
+    (hasGiftInAnyWork(ROLE_ART[role]) ? owned : unowned).push(role);
   }
-  const pairs: Phase4GiftRole[][] = [];
-  for (let r = 0; r < PHASE4_ROUND_COUNT; r++) {
-    pairs.push(pool.slice(r * PHASE4_PAIR_SIZE, (r + 1) * PHASE4_PAIR_SIZE));
-  }
-  // 4 枚圣诞徽章最迟需在两轮内集齐：星冠礼盒的「圣」必须出现在前两轮，不能落在第三轮
-  const last = pairs[PHASE4_ROUND_COUNT - 1];
-  const starAt = last.indexOf('star');
-  if (starAt >= 0) {
-    const target = pairs[Math.random() < 0.5 ? 0 : 1];
-    const swapAt = Math.floor(Math.random() * PHASE4_PAIR_SIZE);
-    [last[starAt], target[swapAt]] = [target[swapAt], last[starAt]];
-  }
-  return pairs;
-}
-
-function validPhase4Plan(plan: unknown): plan is Phase4GiftRole[][] {
-  if (!Array.isArray(plan) || plan.length !== PHASE4_ROUND_COUNT) return false;
-  const seen = new Set<string>();
-  for (const pair of plan) {
-    if (!Array.isArray(pair) || pair.length !== PHASE4_PAIR_SIZE) return false;
-    for (const role of pair) {
-      if (
-        typeof role !== 'string' ||
-        !PHASE4_ALL_ROLES.includes(role as Phase4GiftRole) ||
-        seen.has(role)
-      ) {
-        return false;
-      }
-      seen.add(role);
+  const shuffle = (pool: Phase4GiftRole[]): Phase4GiftRole[] => {
+    const arr = [...pool];
+    for (let i = arr.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [arr[i], arr[j]] = [arr[j], arr[i]];
     }
+    return arr;
+  };
+  const chosen = shuffle(unowned).slice(0, PHASE4_PAIR_SIZE);
+  if (chosen.length < PHASE4_PAIR_SIZE) {
+    chosen.push(...shuffle(owned).slice(0, PHASE4_PAIR_SIZE - chosen.length));
   }
-  // 旧数据或损坏数据若把「圣」放在第三轮，视为无效重新生成
-  return !plan[PHASE4_ROUND_COUNT - 1].includes('star');
-}
-
-function loadPhase4State(): Phase4RoundState {
-  try {
-    const raw = localStorage.getItem(PHASE4_ROUND_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw) as { v?: unknown; round?: unknown; plan?: unknown };
-      const round = Math.floor(Number(parsed.round));
-      if (
-        parsed.v === 1 &&
-        Number.isFinite(round) &&
-        round >= 0 &&
-        round < PHASE4_ROUND_COUNT &&
-        validPhase4Plan(parsed.plan)
-      ) {
-        return { v: 1, round, plan: parsed.plan };
-      }
-    }
-  } catch {
-    /* 隐私模式或损坏的数据当没有进度 */
-  }
-  const fresh: Phase4RoundState = { v: 1, round: 0, plan: shuffledPhase4Plan() };
-  savePhase4State(fresh);
-  return fresh;
-}
-
-function savePhase4State(state: Phase4RoundState): void {
-  try {
-    localStorage.setItem(PHASE4_ROUND_KEY, JSON.stringify(state));
-  } catch {
-    /* 隐私模式忽略 */
-  }
-}
-
-/** 当前轮次阶段四提供的 2 个互动方式（顺序随机） */
-function currentPhase4Roles(): Phase4GiftRole[] {
-  const state = loadPhase4State();
-  return [...state.plan[state.round]];
-}
-
-/** 完整通关一次后推进到下一轮；第 3 轮通关后重新洗牌 3 轮分组并回到第 1 轮 */
-function advancePhase4Round(): void {
-  const state = loadPhase4State();
-  if (state.round + 1 < PHASE4_ROUND_COUNT) {
-    state.round += 1;
-  } else {
-    state.round = 0;
-    state.plan = shuffledPhase4Plan();
-  }
-  savePhase4State(state);
+  return chosen;
 }
 
 interface ThrowGiftDef {
@@ -3111,7 +3027,7 @@ class TreeInstance implements SceneInstance {
   private uSnowTint = { value: SNOW_TINT_DEFAULT.clone() };
   private uSnowWarm = { value: SNOW_WARM_DEFAULT.clone() };
   private uCanopySnow = { value: CANOPY_SNOW_DEFAULT.clone() };
-  private dialogHandle?: SantaDialogHandle;
+  private dialogHandle?: DialogHandle;
   private dialogAnchor = new THREE.Vector3();
   private magic: {
     choice: SantaDialogChoice;
@@ -3244,7 +3160,7 @@ class TreeInstance implements SceneInstance {
   private takeoffGroup?: THREE.Group;
   private takeoffT = -1;
   private takeoffWaitT = 0;
-  private farewellHandle?: SantaFarewellHandle;
+  private farewellHandle?: BubbleHandle;
   // 回归段：6 只互动礼盒全部打开后圣诞老人再次从左上角出场，独立 overlay 复用出场帧几何体，
   // 不打断抛礼物时间线（树上剩余礼盒继续跟随树旋转）；santaReturned 为实例级一次性锁
   private returnGroup?: THREE.Group;
@@ -3274,7 +3190,7 @@ class TreeInstance implements SceneInstance {
   // 阶段八 · 流程完成提示：阶段七彻底结束（或阶段七跳过）后触发一次
   private exitPhaseDone = false;
   private exitDialog?: HTMLDivElement;
-  private accelBubble?: SantaFarewellHandle;
+  private accelBubble?: BubbleHandle;
   private accelT = -1;
   private accelCue = false;
 
@@ -3345,7 +3261,7 @@ class TreeInstance implements SceneInstance {
   private golfHudTarget?: HTMLDivElement;
   private golfHudRange?: HTMLDivElement;
   private golfHudState?: HTMLDivElement;
-  private golfBubble?: SantaFarewellHandle;
+  private golfBubble?: BubbleHandle;
   private golfBubbleT = -1;
   private giftSwingT = 0;
   private giftTilt = GIFT_TILT_REST;
@@ -3396,8 +3312,8 @@ class TreeInstance implements SceneInstance {
     geo: THREE.BufferGeometry;
   }>>;
   private throwGifts?: ThrowGiftInst[];
-  // 当前轮次（3 轮循环）阶段四提供的 2 种互动方式，构造时从持久化分组中读取，整个实例生命周期固定
-  private phase4Roles: readonly Phase4GiftRole[] = currentPhase4Roles();
+  // 本次进入场景阶段四提供的 2 种互动方式，构造时按背包已拥有情况抽选，整个实例生命周期固定
+  private phase4Roles: readonly Phase4GiftRole[] = pickPhase4Roles();
   // 每次进场随机（均衡分散）的互动礼盒 key 集合，个数 = 本轮互动方式数（2），整个实例生命周期固定
   private interactiveKeys = pickInteractiveKeys(THROW_GIFT_DEFS);
   // 本轮 2 只互动礼盒与 2 种互动方式随机配对：可点击触发（外观完全一致，靠尝试）、快转摔落、
@@ -3470,6 +3386,7 @@ class TreeInstance implements SceneInstance {
     this.thumb = thumb;
     // 纯享模式标记只在详情实例创建时取走（缩略图不消费）
     this.pureMode = !thumb && takePureModeEntry();
+    if (this.pureMode) this.settlePureStar();
     // 卡片是横向窗口，树按高度构图会偏小，缩略图拉近一点让它占满画面
     this.frame = thumb ? 0.94 : 1;
     // 缩略图和「减少动效」不放出场仪式，直接是稳定态；阶段一关闭时同样直接进稳定态
@@ -3966,7 +3883,7 @@ class TreeInstance implements SceneInstance {
         this.applyPureTheme();
       }
       this.loadSanta();
-      this.bgm = mountChristmasBgm();
+      this.bgm = mountBgm();
       // 是否开启引导已在进入场景前弹窗选过，这里取走选择结果（纯享模式始终不开启引导）
       const guideEntryChoice = takeGuideEntryChoice();
       this.guide = new SceneGuide(this.pureMode ? false : (guideEntryChoice ?? false));
@@ -5130,7 +5047,12 @@ class TreeInstance implements SceneInstance {
     this.dismissSantaDialog();
     this.santaT = SANTA_STOP_T;
     this.santaStage = 'talk';
-    this.dialogHandle = showSantaDialog({ onChoose: (c) => this.onDialogChoose(c) });
+    this.dialogHandle = showDialog({
+      speaker: '圣诞老人',
+      lines: SANTA_DIALOG_LINES,
+      choices: SANTA_DIALOG_CHOICES,
+      onChoose: (c) => this.onDialogChoose(c as SantaDialogChoice),
+    });
     this.updateDialogAnchor();
   }
 
@@ -5142,7 +5064,7 @@ class TreeInstance implements SceneInstance {
     this.dragW = 0;
     this.wasDown = false;
     this.dismissSantaDialog();
-    const h = showSantaDialog({ tailFrac: 0.08 });
+    const h = showDialog({ speaker: '圣诞老人', lines: [''], tailFrac: 0.08 });
     this.dialogHandle = h;
     this.updateDialogAnchor();
     h.setLine(SANTA_RETREAT_LINES[0], () => {
@@ -5169,6 +5091,23 @@ class TreeInstance implements SceneInstance {
   private solidifyStarForSkip(): void {
     if (this.thumb || reducedMotion || this.introOn) return;
     this.starThrowTriggered = true;
+    this.starHoldScattered = false;
+    this.starArriveBurstPending = false;
+    this.starBurstT = -1;
+    this.starCondForced = false;
+    this.starCondDone = true;
+    this.starCondT = STAR_COND_GAP + STAR_COND_IN;
+    this.starCond = 1;
+    this.uBurstT.value = 99;
+    this.starSolidGain.value = 0;
+    if (this.starSolid) this.starSolid.visible = false;
+  }
+
+  /** 纯享模式终态：星冠直接处于凝实态（与最终画面一致，可点击炸开观赏；不放出礼盒 / 不触发奖励），
+   *  炸开后按正常节奏散开、30s 后重新凝实，可反复点击互动 */
+  private settlePureStar(): void {
+    if (!this.pureMode || this.thumb) return;
+    this.starThrowTriggered = false;
     this.starHoldScattered = false;
     this.starArriveBurstPending = false;
     this.starBurstT = -1;
@@ -5444,8 +5383,8 @@ class TreeInstance implements SceneInstance {
 
   /** 构造时后台拉取并解析帧数据，就绪后若已有挂起的触发就立刻开演 */
   private loadSanta(): void {
-    tree13Preloader
-      .fetchAsset(santaPointsUrl)
+    resources
+      .fetchAsset('assets/santa-points.bin')
       .then((buf) => {
         this.santaData = parseSantaBin(buf);
         this.santaReady = true;
@@ -5464,8 +5403,8 @@ class TreeInstance implements SceneInstance {
         this.maybeEnterPureFinal();
       });
     // 抛礼物衔接段独立加载：失败只少一段衔接动画，出场照常
-    tree13Preloader
-      .fetchAsset(santaThrowPointsUrl)
+    resources
+      .fetchAsset('assets/santa-throw-points.bin')
       .then((buf) => {
         this.throwData = parseSantaBin(buf);
         // 阶段七需要在树上恢复静态装饰礼盒，因此收尾阶段同样补建抛礼层
@@ -5480,8 +5419,8 @@ class TreeInstance implements SceneInstance {
         this.maybeEnterPureFinal();
       });
     // 施法段（2-2 综合视频）独立加载：失败则施法期间停在第一部分末帧，流程照常
-    tree13Preloader
-      .fetchAsset(santaCastPointsUrl)
+    resources
+      .fetchAsset('assets/santa-cast-points.bin')
       .then((buf) => {
         this.castData = parseSantaBin(buf);
         if (this.santaGroup && !this.ending && !this.endingLeave && !this.castPts) this.buildCastStage(this.castData);
@@ -5490,8 +5429,8 @@ class TreeInstance implements SceneInstance {
         console.warn('santa-cast-points.bin 加载失败，施法动画不可用', err);
       });
     // 退场段（撤退/圣诞老人退场/1）独立加载：失败则抛礼物末帧后不再退场，流程照常
-    tree13Preloader
-      .fetchAsset(santaRetreatPointsUrl)
+    resources
+      .fetchAsset('assets/santa-retreat-points-tree8.bin')
       .then((buf) => {
         this.retreatData = parseSantaBin(buf);
         if (this.santaGroup && !this.ending && !this.endingLeave && !this.retreatPts) this.buildRetreatStage(this.retreatData);
@@ -5501,8 +5440,8 @@ class TreeInstance implements SceneInstance {
         console.warn('santa-retreat-points.bin 加载失败，退场动画不可用', err);
       });
     // 驯鹿转身段独立加载：失败则退场末帧保留原样（旧驯鹿不裁），只是不转身
-    tree13Preloader
-      .fetchAsset(santaTurnPointsUrl)
+    resources
+      .fetchAsset('assets/santa-reindeer-turn-points.bin')
       .then((buf) => {
         this.turnData = parseSantaBin(buf);
         if (this.santaGroup && !this.ending && !this.endingLeave && !this.turnPts) this.buildTurnStage(this.turnData);
@@ -5511,8 +5450,8 @@ class TreeInstance implements SceneInstance {
         console.warn('santa-reindeer-turn-points.bin 加载失败，驯鹿转身动画不可用', err);
       });
     // 起飞撤离段独立加载：失败则转身末帧照常停驻，不起飞
-    tree13Preloader
-      .fetchAsset(santaTakeoffPointsUrl)
+    resources
+      .fetchAsset('assets/santa-takeoff-points.bin')
       .then((buf) => {
         this.takeoffData = parseSantaBin(buf);
         if (this.santaGroup && !this.ending && !this.endingLeave && !this.takeoffPts) this.buildTakeoffStage(this.takeoffData);
@@ -5521,8 +5460,8 @@ class TreeInstance implements SceneInstance {
         console.warn('santa-takeoff-points.bin 加载失败，起飞撤离动画不可用', err);
       });
     // 返场追加动画段独立加载：失败则气泡淡出后保持原返场站定层
-    tree13Preloader
-      .fetchAsset(santaGamePointsUrl)
+    resources
+      .fetchAsset('assets/santa-game-points.bin')
       .then((buf) => {
         this.gameData = parseSantaBin(buf);
         if ((this.ph.return || this.ph.game) && this.santaGroup && !this.gamePts) {
@@ -6157,8 +6096,6 @@ class TreeInstance implements SceneInstance {
   }
 
   private starHoverAt(ndcX: number, ndcY: number): boolean {
-    // 纯享模式终态不再提供星冠点击（避免放出礼盒/触发奖励流程）
-    if (this.pureMode) return false;
     // 关闭「礼盒显示」时星冠隐藏的礼盒也不可点击放出
     if (!this.giftsVisible) return false;
     // 本轮未抽到星冠礼盒时也允许点击引爆星冠，只是不会有礼盒掉出（releaseStarGift 会直接跳过）
@@ -6224,6 +6161,8 @@ class TreeInstance implements SceneInstance {
 
   /** 星冠炸开时把藏在里面的最后一只互动礼盒从星心放出，走公共掉落/打开流程 */
   private releaseStarGift(): void {
+    // 纯享模式终态：点击星冠只做炸开 / 再凝实的观赏互动，不放出礼盒也不触发奖励流程
+    if (this.pureMode) return;
     if (!this.starThrowTriggered || !this.santaGroup || !this.throwGifts || !this.starGiftKey) return;
     const inst = this.throwGifts.find((g) => g.def.key === this.starGiftKey);
     if (!inst || inst.phase !== 'idle') return;
@@ -6943,7 +6882,7 @@ class TreeInstance implements SceneInstance {
   }
 
   /** 纯享会话：中止规则对话或当前小游戏，收起所有游戏界面并回到纯享终态。
-   *  不走阶段七收尾剧情、不弹阶段八确认框、不推进阶段四轮次。 */
+   *  不走阶段七收尾剧情、不弹阶段八确认框。 */
   private returnToPureFromGame(): void {
     if (!this.pureMode || this.thumb) return;
     // 终态资产还没就绪时忽略（尚未产生游戏界面）
@@ -7006,6 +6945,8 @@ class TreeInstance implements SceneInstance {
       this.throwMat!.uniforms.uScale.value = k;
     }
     this.santaShown = true;
+    // 纯享终态（含从调参面板小游戏返回）：星冠恢复凝实可点击
+    this.settlePureStar();
     // 清理对话/游戏层、收起老人与雪橇各层，并恢复终态树景（满雪、装饰礼盒、缓速自转）
     this.finishEndingSkipped();
   }
@@ -7413,7 +7354,7 @@ class TreeInstance implements SceneInstance {
    *  阶段八开启则弹出系统确认框；关闭则跳过提示，直接停留在最终场景 */
   private maybeEnterExitPhase(): void {
     if (this.exitPhaseDone || !this.ending || this.thumb) return;
-    // 纯享模式：直接视为阶段八已结束且默认选「否」（不弹完成提示框，也不推进阶段四轮次）
+    // 纯享模式：直接视为阶段八已结束且默认选「否」（不弹完成提示框）
     if (this.pureMode) {
       this.exitPhaseDone = true;
       return;
@@ -7427,8 +7368,6 @@ class TreeInstance implements SceneInstance {
       }
     }
     this.exitPhaseDone = true;
-    // 完整通关一次：推进阶段四互动礼盒到下一轮（重进场景后生效；第 3 轮后重新洗牌循环）
-    advancePhase4Round();
     if (!this.ph.exit) return;
     this.showExitConfirm();
   }
@@ -7565,7 +7504,7 @@ class TreeInstance implements SceneInstance {
   /** 进入第 2 档加速：圣诞老人弹出非阻塞气泡，锚点沿用对白的头顶点 */
   private openAccelBubble(): void {
     this.dismissAccelBubble();
-    this.accelBubble = showSantaFarewell(GAME_ACCEL_MSG);
+    this.accelBubble = showBubble(GAME_ACCEL_MSG, { speaker: '圣诞老人' });
     this.accelT = 0;
   }
 
@@ -7769,7 +7708,7 @@ class TreeInstance implements SceneInstance {
 
   private openGolfBubble(text: string): void {
     this.dismissGolfBubble();
-    this.golfBubble = showSantaFarewell(text);
+    this.golfBubble = showBubble(text, { speaker: '圣诞老人' });
     this.golfBubbleT = 0;
   }
 
@@ -9289,7 +9228,7 @@ class TreeInstance implements SceneInstance {
           this.dismissFarewell();
           this.returnLine = line;
         }
-        if (!this.farewellHandle) this.farewellHandle = showSantaFarewell(SANTA_RETURN_LINES[line]);
+        if (!this.farewellHandle) this.farewellHandle = showBubble(SANTA_RETURN_LINES[line], { speaker: '圣诞老人' });
         let lx: number;
         let ly: number;
         if (sT >= SANTA_STOP_T) {
@@ -10074,7 +10013,7 @@ class TreeInstance implements SceneInstance {
           const pop = clamp01((tot - SANTA_TAKEOFF_BYE_T) / SANTA_TAKEOFF_BYE_IN);
           byeAlpha = pop * (1 - smooth(0.64, 0.9, u));
           if (byeAlpha > 0.001) {
-            if (!this.farewellHandle) this.farewellHandle = showSantaFarewell(SANTA_TAKEOFF_BYE_TEXT);
+            if (!this.farewellHandle) this.farewellHandle = showBubble(SANTA_TAKEOFF_BYE_TEXT, { speaker: '圣诞老人' });
             const a = SANTA_TAKEOFF_ANCHOR[kCur];
             this.dialogAnchor.set(a[0] + ox - SANTA_AX, SANTA_AY - a[1] + oy + 14, 0);
             this.santaGroup.updateWorldMatrix(true, false);
@@ -10455,16 +10394,12 @@ class TreeInstance implements SceneInstance {
   }
 }
 
-export const christmasTree13: ParticleScene = {
-  meta: {
-    id: 'tree13',
-    title: '2026圣诞快乐呀',
-    subtitle: '暗夜荧光 · 灯串与飘雪',
-    accent: '#5fe3a1',
-    hint: '按住拖动可以旋转 · 移动鼠标画面会跟着动',
-    hintTouch: '按住拖动可以旋转 · 画面会跟着手指走',
-    intro: 0,
-    guidePrompt: true,
-  },
-  create: (q) => new TreeInstance(q),
-};
+/** 作品入口：继承宿主的 BaseWork，只负责按画质档位创建圣诞树场景实例；
+ *  manifest（标题/道具/资源/BGM/入场规则）由卡带清单声明，公共能力全部来自 @gift/sdk。 */
+class ChristmasTreeWork extends BaseWork {
+  override createScene(q: Quality): SceneInstance {
+    return new TreeInstance(q);
+  }
+}
+
+export default ChristmasTreeWork;

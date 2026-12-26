@@ -1,10 +1,12 @@
 export type Route =
   | { name: 'gallery' }
   | { name: 'backpack' }
+  | { name: 'store' }
   | { name: 'scene'; id: string; pure: boolean };
 
 function parse(): Route {
   if (/^#\/backpack\/?$/.test(location.hash)) return { name: 'backpack' };
+  if (/^#\/store\/?$/.test(location.hash)) return { name: 'store' };
   const m = /^#\/s\/([\w-]+)(?:\?([^#]*))?/.exec(location.hash);
   if (!m) return { name: 'gallery' };
   // ?pure=1：直达纯享模式的开发入口（例如 #/s/tree13?pure=1）
@@ -47,6 +49,14 @@ export function goBackpack(): void {
     apply();
   } else {
     location.hash = '#/backpack';
+  }
+}
+
+export function goStore(): void {
+  if (location.hash === '#/store') {
+    apply();
+  } else {
+    location.hash = '#/store';
   }
 }
 

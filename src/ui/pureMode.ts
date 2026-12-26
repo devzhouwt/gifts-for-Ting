@@ -1,38 +1,16 @@
 /**
- * 纯享模式：集齐圣诞树 13 全部道具后再次进入时可选择跳过所有剧情与互动环节，
- * 直接进入最终的圣诞树画面（满雪亮树、装饰礼盒遍布、可自由旋转欣赏）。
- *
- * - 进入场景前（在是否开启操作引导的询问之前）弹窗询问是否进入纯享模式；
- * - 选择「进入纯享模式」时把入场标记存给 tree13 实例（构造时由 takePureModeEntry 取走），
- *   不再询问是否开启操作引导；
- * - 选择「正常体验」（或按 Esc）则按原流程继续（可能再弹引导询问）。
- * - 开发直达：URL 带 ?pure=1（如 #/s/tree13?pure=1）时跳过询问与集齐判定，直接以纯享模式进入；
- *   纯享模式下 tree13 的调参面板才会出现（含进入保护礼盒 / 圣诞高尔夫 / 返回纯享场景三个按钮）。
+ * 纯享模式（纯欣赏）：集齐某作品全部道具后再次进入时，可跳过所有剧情与互动环节，
+ * 直接进入最终画面自由欣赏。
+ * 由宿主的通用入场流程根据作品 manifest.entryRules.purePrompt 自动触发；
+ * 作品在构造详情实例时通过 SDK 的 takePureModeEntry() 取走进入标记。
  */
 
-import { BACKPACK_WORKS, hasGift } from './backpack';
-
-/** 可开启纯享模式的作品 */
-export const PURE_MODE_WORK = 'tree13';
-
-/** 进入场景前做出的纯享模式选择，等场景实例创建时取走 */
-let queuedEntry = false;
-
-/** 指定下一次创建详情场景时是否以纯享模式进入 */
-export function setPureModeEntry(enabled: boolean): void {
-  queuedEntry = enabled;
-}
-
-/** 场景实例创建时取走纯享模式入场标记（取走即清空） */
-export function takePureModeEntry(): boolean {
-  const v = queuedEntry;
-  queuedEntry = false;
-  return v;
-}
+import { getCatalogWorks } from '../cartridge/catalog';
+import { hasGift } from './backpack';
 
 /** 该作品目录里的全部道具是否都已获得（本机背包判定） */
 export function workAllPropsObtained(workId: string): boolean {
-  const work = BACKPACK_WORKS.find((w) => w.id === workId);
+  const work = getCatalogWorks().find((w) => w.id === workId);
   if (!work || work.props.length === 0) return false;
   return work.props.every((p) => hasGift(work.id, p.id));
 }
@@ -45,7 +23,10 @@ export interface PurePromptHandle {
  * 进入场景前弹窗询问是否进入纯享模式：选「进入纯享模式」传 true，选「正常体验」或按 Esc 传 false。
  * 选完自动移除弹窗并调用 onChosen，由调用方决定后续（进入场景 / 继续引导询问）。
  */
-export function askPureModeBeforeScene(onChosen: (pure: boolean) => void): PurePromptHandle {
+export function askPureModeBeforeScene(
+  workTitle: string,
+  onChosen: (pure: boolean) => void,
+): PurePromptHandle {
   let closed = false;
   let promptEl: HTMLElement | null = null;
   let keyHandler: ((e: KeyboardEvent) => void) | null = null;
@@ -85,8 +66,7 @@ export function askPureModeBeforeScene(onChosen: (pure: boolean) => void): PureP
 
   const desc = document.createElement('p');
   desc.className = 'guide-prompt__desc';
-  desc.textContent =
-    '纯享模式会跳过所有剧情与互动环节，直接进入最终的圣诞树画面，可自由旋转欣赏；选择「正常体验」则照常从头游玩。';
+  desc.textContent = `纯享模式会跳过所有剧情与互动环节，直接进入《${workTitle}》的最终画面，可自由旋转欣赏；选择「正常体验」则照常从头游玩。`;
 
   const actions = document.createElement('div');
   actions.className = 'guide-prompt__actions';

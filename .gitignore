@@ -3,6 +3,10 @@ node_modules/
 dist/
 .vite/
 
+# ---------------- 生成的卡带（npm run predev / prebuild / works:build 生成）与发行目录（npm run release 生成） ----------------
+public/cartridges/
+release/
+
 # ---------------- Tauri 桌面壳构建产物 ----------------
 src-tauri/target/
 src-tauri/gen/schemas/
@@ -20,7 +24,7 @@ pnpm-debug.log*
 .workbuddy/
 
 # ---------------- 大体积创作素材（不参与构建） ----------------
-# 生成图片草稿、素材库与动画源帧；运行时使用的成品已放在 src/assets/
+# 生成图片草稿、素材库与动画源帧；运行时使用的成品已放在 works/<id>/assets/
 vibe_images/
 道具库/
 圣诞老人出场动画/

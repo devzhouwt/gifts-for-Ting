@@ -2,11 +2,11 @@
  * 道具放大查看：奖励弹窗与「我的背包」里点击道具后打开的全屏灯箱。
  * 覆盖在奖励弹窗 / 背包页之上；按 Esc、点关闭按钮或点击任意位置关闭。
  * 父级弹窗的 Esc 监听需先判断 isItemZoomOpen()，避免按 Esc 时连同父级一起关闭。
- * 传 audio: true（圣诞唱片）时打开即循环播放 BGM，灯箱里提供播放/暂停，
+ * 传 audio（该作品 BGM 的播放入口）时打开即循环播放 BGM，灯箱里提供播放/暂停，
  * 关闭灯箱自动暂停。
  */
 
-import { isBgmPlaying, pauseBgm, playBgm, subscribeBgm } from './bgmAudio';
+import type { WorkAudioController } from '../cartridge/catalog';
 
 export interface ItemZoomOptions {
   name: string;
@@ -15,8 +15,8 @@ export interface ItemZoomOptions {
   desc?: string;
   /** 无图道具的占位图形：gift 为礼盒图标，question 为问号 */
   fallback?: 'gift' | 'question';
-  /** 打开灯箱时循环播放唱片音频并显示播放控制，关闭时暂停 */
-  audio?: boolean;
+  /** 打开灯箱时循环播放作品 BGM 并显示播放控制，关闭时暂停 */
+  audio?: WorkAudioController;
 }
 
 let activeClose: (() => void) | null = null;
@@ -109,22 +109,22 @@ export function openItemZoom(opts: ItemZoomOptions): void {
     desc.style.display = 'none';
   }
 
-  const audioOn = Boolean(opts.audio);
+  const audioCtl = opts.audio;
   let playBtn: HTMLButtonElement | null = null;
   let unsubBgm: (() => void) | null = null;
   const syncPlay = (): void => {
-    if (!playBtn) return;
-    const on = isBgmPlaying();
+    if (!playBtn || !audioCtl) return;
+    const on = audioCtl.isPlaying();
     playBtn.classList.toggle('is-playing', on);
     playBtn.dataset.state = on ? 'playing' : 'paused';
-    const label = on ? '暂停播放' : '播放唱片';
-    const aria = on ? '暂停播放圣诞唱片' : '播放圣诞唱片';
+    const label = on ? '暂停播放' : '播放音乐';
+    const aria = on ? '暂停播放音乐' : '播放音乐';
     const text = playBtn.querySelector('.iz-play__label');
     if (text) text.textContent = label;
     playBtn.setAttribute('aria-label', aria);
     playBtn.title = on ? '点击暂停' : '点击循环播放';
   };
-  if (audioOn) {
+  if (audioCtl) {
     playBtn = document.createElement('button');
     playBtn.type = 'button';
     playBtn.className = 'iz-play';
@@ -138,8 +138,9 @@ export function openItemZoom(opts: ItemZoomOptions): void {
     playBtn.append(note, label);
     playBtn.addEventListener('click', (e) => {
       e.stopPropagation();
-      if (isBgmPlaying()) pauseBgm();
-      else void playBgm(false);
+      if (!audioCtl) return;
+      if (audioCtl.isPlaying()) audioCtl.pause();
+      else void audioCtl.play(false);
       syncPlay();
     });
     syncPlay();
@@ -155,10 +156,10 @@ export function openItemZoom(opts: ItemZoomOptions): void {
   overlay.appendChild(card);
   document.body.appendChild(overlay);
 
-  if (audioOn) {
-    unsubBgm = subscribeBgm(syncPlay);
-    // 打开即从头播放；浏览器拦截自动播放时按钮会显示「播放唱片」，点一下即可开始
-    void playBgm(true).then(syncPlay);
+  if (audioCtl) {
+    unsubBgm = audioCtl.subscribe(syncPlay);
+    // 打开即从头播放；浏览器拦截自动播放时按钮会显示「播放音乐」，点一下即可开始
+    void audioCtl.play(true).then(syncPlay);
   }
 
   let closed = false;
@@ -175,7 +176,7 @@ export function openItemZoom(opts: ItemZoomOptions): void {
       unsubBgm();
       unsubBgm = null;
     }
-    if (audioOn) pauseBgm();
+    if (audioCtl) audioCtl.pause();
     window.removeEventListener('keydown', onKey, true);
     overlay.remove();
     if (activeClose === close) activeClose = null;

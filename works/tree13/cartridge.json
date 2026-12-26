@@ -1,0 +1,89 @@
+{
+  "id": "tree13",
+  "version": "1.0.1",
+  "title": "2026圣诞快乐呀",
+  "subtitle": "暗夜荧光 · 灯串与飘雪",
+  "accent": "#5fe3a1",
+  "hint": "按住拖动可以旋转 · 移动鼠标画面会跟着动",
+  "hintTouch": "按住拖动可以旋转 · 画面会跟着手指走",
+  "intro": 0,
+  "description": "一棵挂满灯串与积雪的圣诞树：旋转清扫积雪、听圣诞老人讲魔法、收集散落的礼物、挑战保护礼盒与圣诞高尔夫，集齐后在兑换商店换取稀有礼物。",
+  "changelog": "纯享模式下五角星（星冠）可悬停点击炸开观赏并重新凝实；修复升级后本地旧卡带未随安装包更新的问题。",
+  "source": "src/tree13.ts",
+  "entry": "code/index.js",
+  "thumbnail": "live",
+  "arrival": "assets/santa-points.bin",
+  "assetOrder": [
+    "assets/santa-points.bin",
+    "assets/santa-cast-points.bin",
+    "assets/santa-throw-points.bin",
+    "assets/santa-game-points.bin",
+    "assets/santa-retreat-points-tree8.bin",
+    "assets/santa-reindeer-turn-points.bin",
+    "assets/santa-takeoff-points.bin",
+    "assets/audio/we-wish-you-a-merry-christmas.mp3",
+    "assets/art-words/zhou.webp",
+    "assets/art-words/ting.webp",
+    "assets/art-words/yi.webp",
+    "assets/art-words/wen.webp",
+    "assets/art-words/tao.webp",
+    "assets/art-words/yan.webp",
+    "assets/badges/sheng.webp",
+    "assets/badges/dan.webp",
+    "assets/badges/kuai.webp",
+    "assets/badges/le.webp",
+    "assets/rewards/pendant-yan-yi-ting.webp",
+    "assets/rewards/pendant-zhou-wen-tao.webp",
+    "assets/rewards/christmas-record.webp"
+  ],
+  "entryRules": {
+    "guidePrompt": true,
+    "guideAskProps": ["badge-dan", "badge-kuai"],
+    "purePrompt": true
+  },
+  "bgm": {
+    "audio": "assets/audio/we-wish-you-a-merry-christmas.mp3",
+    "trackName": "We Wish You a Merry Christmas",
+    "unlockProp": "record-christmas"
+  },
+  "props": [
+    { "id": "art-zhou", "name": "周", "tag": "冰雪艺术字", "rarity": "common", "desc": "冰雪艺术字 · 周", "image": "assets/art-words/zhou.webp", "mood": "poke" },
+    { "id": "art-ting", "name": "婷", "tag": "圣诞艺术字", "rarity": "common", "desc": "圣诞艺术字 · 婷", "image": "assets/art-words/ting.webp", "mood": "spin" },
+    { "id": "art-yi", "name": "怡", "tag": "冰雪艺术字", "rarity": "common", "desc": "冰雪艺术字 · 怡", "image": "assets/art-words/yi.webp", "mood": "swing" },
+    { "id": "art-wen", "name": "文", "tag": "圣诞艺术字", "rarity": "common", "desc": "圣诞艺术字 · 文", "image": "assets/art-words/wen.webp", "mood": "snow" },
+    { "id": "art-tao", "name": "涛", "tag": "圣诞艺术字", "rarity": "common", "desc": "圣诞艺术字 · 涛", "image": "assets/art-words/tao.webp", "mood": "roar" },
+    { "id": "art-yan", "name": "闫", "tag": "圣诞艺术字", "rarity": "common", "desc": "圣诞艺术字 · 闫", "image": "assets/art-words/yan.webp", "mood": "golf" },
+    { "id": "badge-sheng", "name": "圣", "tag": "圣诞徽章", "rarity": "common", "desc": "圣诞徽章 · 圣", "image": "assets/badges/sheng.webp", "mood": "sparkle" },
+    { "id": "badge-dan", "name": "诞", "tag": "圣诞徽章", "rarity": "common", "desc": "圣诞徽章 · 诞", "image": "assets/badges/dan.webp", "mood": "shield" },
+    { "id": "badge-kuai", "name": "快", "tag": "圣诞徽章", "rarity": "common", "desc": "圣诞徽章 · 快", "image": "assets/badges/kuai.webp", "mood": "whirl" },
+    { "id": "badge-le", "name": "乐", "tag": "圣诞徽章", "rarity": "common", "desc": "圣诞徽章 · 乐", "image": "assets/badges/le.webp", "mood": "cheer" },
+    {
+      "id": "pendant-yan-yi-ting",
+      "name": "闫怡婷Q版挂件",
+      "tag": "稀有挂件",
+      "rarity": "rare",
+      "desc": "稀有挂件 · 集齐艺术字 闫、怡、婷 后在圣诞兑换商店兑换",
+      "obtain": "集齐艺术字 闫、怡、婷 兑换",
+      "image": "assets/rewards/pendant-yan-yi-ting.webp"
+    },
+    {
+      "id": "pendant-zhou-wen-tao",
+      "name": "周文涛Q版挂件",
+      "tag": "稀有挂件",
+      "rarity": "rare",
+      "desc": "稀有挂件 · 集齐艺术字 周、文、涛 后在圣诞兑换商店兑换",
+      "obtain": "集齐艺术字 周、文、涛 兑换",
+      "image": "assets/rewards/pendant-zhou-wen-tao.webp"
+    },
+    {
+      "id": "record-christmas",
+      "name": "圣诞唱片",
+      "tag": "稀有唱片",
+      "rarity": "rare",
+      "desc": "某位神秘靓仔的吉他作品，百听不厌。",
+      "obtain": "集齐徽章 圣、诞、快、乐 兑换",
+      "image": "assets/rewards/christmas-record.webp",
+      "mood": "groove"
+    }
+  ]
+}

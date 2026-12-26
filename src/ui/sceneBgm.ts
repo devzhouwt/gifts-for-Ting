@@ -1,24 +1,21 @@
 /**
- * 圣诞树 13 场景 BGM：兑换获得「圣诞唱片」后解锁。
- * 解锁后场景右上角出现旋转的音乐标志，循环播放道具库里的
- * 《We Wish You a Merry Christmas》；点击标志可暂停/继续，
- * 暂停偏好记在本机浏览器（默认自动播放）。
- * 页面尚未有过用户交互（例如直接打开 #/s/tree13）时浏览器会拦截自动播放，
- * 此时等待第一次点击/按键后再开始播放。
- * 音频本体与背包里的唱片试听共用 bgmAudio.ts 的同一个 Audio。
+ * 通用作品 BGM：按作品 manifest 的 bgm 配置（音频资源路径 / 曲名 / 解锁道具）挂载。
+ * 解锁后详情页右上角出现旋转的音乐标志，循环播放；点击可暂停/继续，
+ * 暂停偏好记在该作品自己的存档里（默认自动播放）。
+ * 页面尚未有过用户交互时浏览器会拦截自动播放，此时等待第一次点击/按键后再开始播放。
+ * 音频本体与背包里的道具试听共用 bgmAudio.ts 的同一个 Audio。
  */
-
 import {
-  BGM_TRACK_NAME,
-  BGM_UNLOCK_ITEM,
-  ensureBgmAudio,
   isBgmPlaying,
   pauseBgm,
   playBgm,
   resetBgm,
   subscribeBgm,
 } from './bgmAudio';
-import { hasGiftInAnyWork, subscribeBackpack } from './backpack';
+import { hasGift, subscribeBackpack } from './backpack';
+import { saveGet, saveSet } from '../cartridge/saves';
+import type { CartridgeManifest } from '../cartridge/types';
+import type { WorkAudioController } from '../cartridge/catalog';
 
 const PAUSED_KEY = 'gifts-for-Ting:bgm-paused';
 
@@ -27,24 +24,27 @@ export interface SceneBgmHandle {
   dispose: () => void;
 }
 
-function isUnlocked(): boolean {
-  return hasGiftInAnyWork(BGM_UNLOCK_ITEM);
+/** 挂载 BGM 所需的最小作品信息 */
+export interface WorkBgmContext {
+  readonly id: string;
+  readonly manifest: CartridgeManifest;
+  url(path: string): string;
 }
 
-function readPausedPref(): boolean {
-  try {
-    return window.localStorage.getItem(PAUSED_KEY) === '1';
-  } catch {
-    return false;
-  }
-}
-
-function writePausedPref(paused: boolean): void {
-  try {
-    window.localStorage.setItem(PAUSED_KEY, paused ? '1' : '0');
-  } catch {
-    /* 隐私模式写不进去也不影响本次播放 */
-  }
+/** 作品 BGM 的公共播放入口：场景挂载与道具试听共用 */
+export function createWorkAudio(ctx: WorkBgmContext): WorkAudioController | undefined {
+  const bgm = ctx.manifest.bgm;
+  if (!bgm) return undefined;
+  const trackUrl = ctx.url(bgm.audio);
+  return {
+    trackName: bgm.trackName,
+    unlockProp: bgm.unlockProp,
+    play: (restart = false) => playBgm(trackUrl, restart),
+    pause: () => pauseBgm(),
+    reset: () => resetBgm(),
+    isPlaying: () => isBgmPlaying(),
+    subscribe: (cb) => subscribeBgm(cb),
+  };
 }
 
 /** 双音符标志：外圈虚线 + 实心音符，播放时整体慢慢旋转 */
@@ -62,27 +62,35 @@ const NOTE_SVG = /* html */ `
   </svg>
 `;
 
-/** 在圣诞树 13 详情实例里挂载 BGM：只有已解锁「圣诞唱片」时才真正出现并播放 */
-export function mountChristmasBgm(): SceneBgmHandle {
+/** 在详情实例里挂载该作品的 BGM：只有已解锁（或未设置解锁道具）时才真正出现并播放 */
+export function mountWorkBgm(ctx: WorkBgmContext): SceneBgmHandle {
+  const audioCtl = createWorkAudio(ctx);
+  const bgm = ctx.manifest.bgm;
+  const workId = ctx.id;
   let disposed = false;
   let active = false;
-  let userPaused = readPausedPref();
+  let userPaused = saveGet(workId, PAUSED_KEY) === '1';
   let btn: HTMLButtonElement | null = null;
   let gestureBound = false;
+  if (!audioCtl || !bgm) {
+    return { get active() { return false; }, dispose: () => {} };
+  }
+  const ctl = audioCtl;
 
   const paint = (): void => {
     if (!btn) return;
     const on = isBgmPlaying();
     btn.classList.toggle('is-playing', on);
     btn.dataset.state = on ? 'playing' : 'paused';
-    const label = on ? `场景 BGM 播放中 · ${BGM_TRACK_NAME}（点击暂停）` : `场景 BGM 已暂停（点击播放）`;
+    const label = on
+      ? `场景 BGM 播放中 · ${bgm.trackName}（点击暂停）`
+      : `场景 BGM 已暂停（点击播放）`;
     btn.setAttribute('aria-label', label);
     btn.title = label;
   };
 
   // 自动播放被浏览器拦下时，等用户第一次交互（点场景/按键）再开始
   const onGesture = (e: Event): void => {
-    // 点音乐标志本身交给 click 处理，避免这里先播放又被 click 判成暂停
     if (btn && e.target instanceof Node && btn.contains(e.target)) return;
     if (userPaused || isBgmPlaying()) return;
     tryPlay();
@@ -101,7 +109,7 @@ export function mountChristmasBgm(): SceneBgmHandle {
   };
 
   function tryPlay(): void {
-    void playBgm(false).then((ok) => {
+    void ctl.play(false).then((ok) => {
       if (disposed || !active) return;
       if (ok) unbindGesture();
       else bindGesture();
@@ -112,8 +120,6 @@ export function mountChristmasBgm(): SceneBgmHandle {
   const activate = (): void => {
     if (active || disposed) return;
     active = true;
-    ensureBgmAudio();
-
     const button = document.createElement('button');
     button.type = 'button';
     button.className = 'bgm-toggle';
@@ -121,25 +127,24 @@ export function mountChristmasBgm(): SceneBgmHandle {
     button.innerHTML = NOTE_SVG;
     button.addEventListener('click', () => {
       if (isBgmPlaying()) {
-        pauseBgm();
+        ctl.pause();
         userPaused = true;
-        writePausedPref(true);
+        saveSet(workId, PAUSED_KEY, '1');
         unbindGesture();
         paint();
       } else {
         userPaused = false;
-        writePausedPref(false);
+        saveSet(workId, PAUSED_KEY, '0');
         tryPlay();
       }
     });
     btn = button;
     document.body.appendChild(button);
-    resetBgm();
     paint();
 
     if (!userPaused) {
-      // 页面已经有过点击（例如从画廊进来、刚点过兑换）：直接播放；
-      // 否则先等第一次交互，避免控制台报自动播放被拦截
+      // 每次进入场景都从头播放
+      ctl.reset();
       const hasActivation = navigator.userActivation?.hasBeenActive !== false;
       if (hasActivation) tryPlay();
       else bindGesture();
@@ -150,10 +155,13 @@ export function mountChristmasBgm(): SceneBgmHandle {
     if (!active) return;
     active = false;
     unbindGesture();
-    pauseBgm();
+    ctl.pause();
     btn?.remove();
     btn = null;
   };
+
+  const isUnlocked = (): boolean =>
+    !bgm.unlockProp || hasGift(workId, bgm.unlockProp);
 
   const syncUnlock = (): void => {
     if (disposed) return;

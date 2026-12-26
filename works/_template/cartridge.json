@@ -1,0 +1,25 @@
+{
+  "id": "__ID__",
+  "version": "0.1.0",
+  "title": "__TITLE__",
+  "subtitle": "新作品 · 卡带模板",
+  "accent": "#7fb8ff",
+  "hint": "按住拖动可以旋转 · 点击画面领取礼物",
+  "hintTouch": "按住拖动可以旋转 · 点击画面领取礼物",
+  "intro": 0,
+  "description": "由 works/_template 生成的新作品卡带：演示场景实例、道具奖励弹窗与独立存档的接入方式。",
+  "changelog": "初始版本。",
+  "source": "src/index.ts",
+  "entry": "code/index.js",
+  "thumbnail": "live",
+  "entryRules": { "guidePrompt": false, "purePrompt": false },
+  "props": [
+    {
+      "id": "first-gift",
+      "name": "第一份礼物",
+      "tag": "占位道具",
+      "rarity": "common",
+      "desc": "新作品的第一件道具：点击画面即可获得，自动收入「我的背包」。"
+    }
+  ]
+}

@@ -1,61 +1,62 @@
 /**
- * 礼盒奖励公共逻辑：礼盒被任何互动方式（点击/拖拽/碰撞等）获得并打开后，
- * 统一走这里取礼物配置并弹出奖励窗口。
- * 场景只负责「礼盒怎么打开」的视觉动画，拿到礼物后调用 showGiftReward(itemId)。
+ * 礼盒奖励公共逻辑：作品里的礼盒被任何互动方式（点击/拖拽/碰撞等）获得并打开后，
+ * 统一走这里取该作品 manifest 声明的道具配置并弹出奖励窗口。
+ * 聊天/场景只负责「礼盒怎么打开」的视觉动画，拿到礼物后调用 showGiftReward(target, itemId)。
+ *
+ * 作品侧通过 SDK（@gift/sdk）的 showGiftReward(itemId, opts) 调用，SDK 自动绑定当前作品。
  */
 
-import { findProp, recordGift } from './backpack';
+import { recordGift, type PropDef } from './backpack';
 import { closeItemZoom, isItemZoomOpen, openItemZoom } from './itemZoom';
-import { BGM_TRACK_NAME, BGM_UNLOCK_ITEM } from './bgmAudio';
+import type { CartridgeBgm } from '../cartridge/types';
+import type { WorkAudioController } from '../cartridge/catalog';
 
 export interface GiftItem {
   id: string;
   name: string;
   desc: string;
-  /** 礼物图片 URL；留空时显示占位框，后续补充素材直接填这里 */
+  /** 礼物图片 URL；留空时显示占位框 */
   image?: string;
   /** 稀有度/类型标签，可选 */
   tag?: string;
+  /** 奖励弹窗描述文字的专属动效名（styles.css 的 .gift-desc--<mood>） */
+  mood?: string;
 }
 
-/** 礼物配置表：当前为占位内容，后续提供素材后在对应礼物项里替换/新增 */
-export const GIFT_ITEMS: Record<string, GiftItem> = {
-  placeholder: {
-    id: 'placeholder',
-    name: '神秘礼物',
-    desc: '礼盒中的游戏礼物展示位，正式素材与文案待补充。',
-    tag: '待揭晓',
-  },
+/** 奖励弹窗的兜底礼物配置（道具未在 manifest 中声明时展示） */
+export const PLACEHOLDER_GIFT_ITEM: GiftItem = {
+  id: 'placeholder',
+  name: '神秘礼物',
+  desc: '礼盒中的游戏礼物展示位，正式素材与文案待补充。',
+  tag: '待揭晓',
 };
 
-/** 奖励弹窗的个性化说明文字 → 专属描边/动效（按道具 id 匹配，未配置的道具保持普通说明） */
-type GiftDescMood = 'poke' | 'spin' | 'swing' | 'snow' | 'roar' | 'golf' | 'sparkle' | 'shield' | 'whirl' | 'cheer' | 'groove';
-const REWARD_DESC_MOOD: Record<string, GiftDescMood> = {
-  'art-zhou': 'poke',
-  'art-ting': 'spin',
-  'art-yi': 'swing',
-  'art-wen': 'snow',
-  'art-tao': 'roar',
-  'art-yan': 'golf',
-  'badge-sheng': 'sparkle',
-  'badge-dan': 'shield',
-  'badge-kuai': 'whirl',
-  'badge-le': 'cheer',
-  'record-christmas': 'groove',
-};
+export interface GiftRewardTarget {
+  /** 作品 id：获得记录记在该作品自己的存档里 */
+  id: string;
+  /** 作品标题（BGM 解锁说明里展示） */
+  title: string;
+  /** 该作品 manifest 声明的道具（image 已解析为可用 URL） */
+  props: PropDef[];
+  /** 道具放大灯箱里试听的作品 BGM 控制器 */
+  audio?: WorkAudioController;
+  /** 作品 BGM 配置（用于展示 BGM 解锁提示） */
+  bgm?: CartridgeBgm;
+}
 
-/** 获得后解锁场景 BGM 的道具：首次获得时在奖励弹窗里追加一条解锁提示 */
-const BGM_UNLOCK_NOTES: Record<string, string> = {
-  [BGM_UNLOCK_ITEM]: `解锁场景 BGM · ${BGM_TRACK_NAME}`,
-};
-
-export function getGiftItem(id: string): GiftItem {
-  const registered = GIFT_ITEMS[id];
-  if (registered) return registered;
-  // 场景模块还没加载时，从背包道具目录补齐名称/图片，避免退化成占位「神秘礼物」
-  const prop = findProp(id);
-  if (prop) return { id: prop.id, name: prop.name, desc: prop.desc, tag: prop.tag, image: prop.image };
-  return GIFT_ITEMS.placeholder;
+export function getGiftItem(target: GiftRewardTarget, id: string): GiftItem {
+  const prop = target.props.find((p) => p.id === id);
+  if (prop) {
+    return {
+      id: prop.id,
+      name: prop.name,
+      desc: prop.desc,
+      tag: prop.tag,
+      image: prop.image,
+      mood: prop.mood,
+    };
+  }
+  return { ...PLACEHOLDER_GIFT_ITEM, id };
 }
 
 export interface GiftRewardHandle {
@@ -151,12 +152,16 @@ function showDuplicateNotice(item: GiftItem, onClose?: () => void): GiftRewardHa
   return handle;
 }
 
-export function showGiftReward(itemId: string, opts: GiftRewardOptions = {}): GiftRewardHandle {
+export function showGiftReward(
+  target: GiftRewardTarget,
+  itemId: string,
+  opts: GiftRewardOptions = {},
+): GiftRewardHandle {
   activeHandle?.close();
-  const item = getGiftItem(itemId);
-  // 弹窗展示 = 首次获得：统一在这里记入「我的背包」（按当前打开的作品归档）
+  const item = getGiftItem(target, itemId);
+  // 弹窗展示 = 首次获得：统一在这里记入「我的背包」（记到该作品自己的存档里）
   // 每件道具同一作品只能获得一次；重复获得只提示「该道具此前已获得」
-  const record = recordGift(itemId);
+  const record = recordGift(itemId, target.id);
   if (record === 'duplicate') return showDuplicateNotice(item, opts.onClose);
   const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
 
@@ -203,6 +208,12 @@ export function showGiftReward(itemId: string, opts: GiftRewardOptions = {}): Gi
   eyebrow.style.cssText =
     'margin-bottom:16px;color:#5fe3a1;font-size:14px;font-weight:600;letter-spacing:.2em;';
 
+  // 道具放大灯箱：只有解锁该 BGM 的道具（或未设解锁道具的作品）才附带试听
+  const zoomAudio =
+    target.audio && (!target.audio.unlockProp || target.audio.unlockProp === itemId)
+      ? target.audio
+      : undefined;
+
   const visual = document.createElement('div');
   visual.setAttribute('role', 'button');
   visual.setAttribute('tabindex', '0');
@@ -219,6 +230,7 @@ export function showGiftReward(itemId: string, opts: GiftRewardOptions = {}): Gi
       tag: item.tag,
       desc: opts.desc ?? item.desc,
       fallback: item.image ? undefined : 'question',
+      audio: zoomAudio,
     });
   visual.addEventListener('click', openZoom);
   visual.addEventListener('keydown', (e) => {
@@ -258,7 +270,7 @@ export function showGiftReward(itemId: string, opts: GiftRewardOptions = {}): Gi
   name.style.cssText = 'margin:0 0 8px;font-size:19px;font-weight:600;letter-spacing:.04em;color:#f3fff8;';
 
   const descText = opts.desc ?? item.desc;
-  const descMood = REWARD_DESC_MOOD[item.id];
+  const descMood = item.mood;
   const desc = document.createElement(descMood ? 'div' : 'p');
   desc.textContent = descText;
   if (descMood) {
@@ -291,7 +303,11 @@ export function showGiftReward(itemId: string, opts: GiftRewardOptions = {}): Gi
     addedNote.style.cssText = 'color:#7fbfa3;font-size:11px;letter-spacing:.08em;';
   }
 
-  const unlockText = record === 'added' ? BGM_UNLOCK_NOTES[itemId] : undefined;
+  const bgm = target.bgm;
+  const unlockText =
+    record === 'added' && bgm && bgm.unlockProp === itemId
+      ? `解锁场景 BGM · ${bgm.trackName}`
+      : undefined;
   let unlockNote: HTMLDivElement | null = null;
   if (unlockText) {
     unlockNote = document.createElement('div');
@@ -307,7 +323,7 @@ export function showGiftReward(itemId: string, opts: GiftRewardOptions = {}): Gi
     unlockTip.textContent = '请记得打开浏览器和设备扬声器哦！';
     unlockTip.style.cssText = 'color:#ffe6a8;font-size:12px;font-weight:600;letter-spacing:.05em;line-height:1.55;';
     const unlockSub = document.createElement('div');
-    unlockSub.textContent = '进入「2026圣诞快乐呀」场景后自动循环播放，右上角音乐标志可暂停 / 继续';
+    unlockSub.textContent = `进入「${target.title}」场景后自动循环播放，右上角音乐标志可暂停 / 继续`;
     unlockSub.style.cssText = 'color:#b9d8c8;font-size:10.5px;letter-spacing:.04em;line-height:1.6;';
     unlockNote.append(unlockMain, unlockTip, unlockSub);
     if (addedNote) addedNote.style.margin = '0 0 16px';

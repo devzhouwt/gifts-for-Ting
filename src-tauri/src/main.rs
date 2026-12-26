@@ -1,7 +1,11 @@
 // 发布版不弹控制台窗口
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use tauri::{webview::PageLoadEvent, Manager};
+use base64::Engine as _;
+use std::fs;
+use std::io::Write;
+use std::path::{Component, Path, PathBuf};
+use tauri::{ipc::Response, webview::PageLoadEvent, Manager};
 
 /// 页面加载完成后做一点桌面端收尾：去掉浏览器右键菜单、F5 / Ctrl+R 刷新，
 /// 让窗口用起来更像原生应用。网页版部署不受影响，这段只在桌面壳里执行。
@@ -26,8 +30,211 @@ fn center_on_primary(window: &tauri::WebviewWindow) {
     let _ = window.set_position(tauri::PhysicalPosition::new(x, y));
 }
 
+/* ==================== 卡带存储（exe 端真实文件目录） ====================
+ * 应用数据目录（Windows：%APPDATA%\com.gifts4ting.app）：
+ *   cartridges/<workId>/...        每部作品解包后的卡带文件（与宿主默认模板）
+ *   saves/<workId>/save.json       每部作品独立的存档
+ *   shell/installed.json           已安装作品索引
+ *   shell/settings.json            宿主设置（Gitee 仓库、迁移标记等）
+ * 所有路径在 Rust 侧再次做安全校验（只允许普通路径段，拒绝 .. 与绝对路径）。
+ */
+
+fn app_root(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    app.path()
+        .app_data_dir()
+        .map_err(|e| format!("无法定位应用数据目录：{e}"))
+}
+
+fn safe_work_id(work_id: &str) -> Result<&str, String> {
+    let ok = !work_id.is_empty()
+        && work_id.len() <= 48
+        && work_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    if ok {
+        Ok(work_id)
+    } else {
+        Err(format!("非法的作品 id：{work_id}"))
+    }
+}
+
+fn safe_rel(path: &str) -> Result<PathBuf, String> {
+    let p = Path::new(path);
+    let mut out = PathBuf::new();
+    for comp in p.components() {
+        match comp {
+            Component::Normal(seg) => out.push(seg),
+            Component::CurDir => {}
+            _ => return Err(format!("非法的文件路径：{path}")),
+        }
+    }
+    if out.as_os_str().is_empty() {
+        return Err("文件路径为空".into());
+    }
+    Ok(out)
+}
+
+fn work_file(app: &tauri::AppHandle, work_id: &str, path: &str) -> Result<PathBuf, String> {
+    let id = safe_work_id(work_id)?;
+    let rel = safe_rel(path)?;
+    Ok(app_root(app)?.join("cartridges").join(id).join(rel))
+}
+
+fn text_file(app: &tauri::AppHandle, key: &str) -> Result<PathBuf, String> {
+    let root = app_root(app)?;
+    if let Some(work_id) = key.strip_prefix("save:") {
+        let id = safe_work_id(work_id)?;
+        return Ok(root.join("saves").join(id).join("save.json"));
+    }
+    if key == "installed" || key == "settings" {
+        return Ok(root.join("shell").join(format!("{key}.json")));
+    }
+    Err(format!("未知的存储键：{key}"))
+}
+
+/// 读取作品文件原始字节（直接返回 ArrayBuffer，避免 base64 膨胀）
+#[tauri::command]
+fn cartridge_read_file(
+    app: tauri::AppHandle,
+    work_id: String,
+    path: String,
+) -> Result<Response, String> {
+    let file = work_file(&app, &work_id, &path)?;
+    let bytes = fs::read(&file).map_err(|e| format!("读取作品文件失败：{e}"))?;
+    Ok(Response::new(bytes))
+}
+
+/// 写入作品文件：data_b64 为分块后的 base64；append=true 时追加到文件末尾（大文件分块写）
+#[tauri::command]
+fn cartridge_write_file(
+    app: tauri::AppHandle,
+    work_id: String,
+    path: String,
+    data_b64: String,
+    append: bool,
+) -> Result<(), String> {
+    let file = work_file(&app, &work_id, &path)?;
+    if let Some(parent) = file.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("创建目录失败：{e}"))?;
+    }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data_b64.as_bytes())
+        .map_err(|e| format!("数据解码失败：{e}"))?;
+    let mut f = if append {
+        fs::OpenOptions::new().create(true).append(true).open(&file)
+    } else {
+        fs::File::create(&file)
+    }
+    .map_err(|e| format!("打开文件失败：{e}"))?;
+    f.write_all(&bytes).map_err(|e| format!("写入文件失败：{e}"))?;
+    Ok(())
+}
+
+#[tauri::command]
+fn cartridge_delete_file(
+    app: tauri::AppHandle,
+    work_id: String,
+    path: String,
+) -> Result<(), String> {
+    let file = work_file(&app, &work_id, &path)?;
+    match fs::remove_file(&file) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("删除文件失败：{e}")),
+    }
+}
+
+fn collect_files(dir: &Path, base: &Path, out: &mut Vec<String>) -> Result<(), String> {
+    if !dir.exists() {
+        return Ok(());
+    }
+    let entries = fs::read_dir(dir).map_err(|e| format!("读取目录失败：{e}"))?;
+    for ent in entries {
+        let ent = ent.map_err(|e| format!("读取目录项失败：{e}"))?;
+        let p = ent.path();
+        if p.is_dir() {
+            collect_files(&p, base, out)?;
+        } else if let Ok(rel) = p.strip_prefix(base) {
+            let parts: Vec<String> = rel
+                .components()
+                .filter_map(|c| match c {
+                    Component::Normal(x) => Some(x.to_string_lossy().to_string()),
+                    _ => None,
+                })
+                .collect();
+            if !parts.is_empty() {
+                out.push(parts.join("/"));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn cartridge_list_files(app: tauri::AppHandle, work_id: String) -> Result<Vec<String>, String> {
+    let id = safe_work_id(&work_id)?;
+    let dir = app_root(&app)?.join("cartridges").join(id);
+    let mut out = Vec::new();
+    collect_files(&dir, &dir, &mut out)?;
+    out.sort();
+    Ok(out)
+}
+
+#[tauri::command]
+fn cartridge_delete_work(app: tauri::AppHandle, work_id: String) -> Result<(), String> {
+    let id = safe_work_id(&work_id)?;
+    let dir = app_root(&app)?.join("cartridges").join(id);
+    match fs::remove_dir_all(&dir) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("删除作品目录失败：{e}")),
+    }
+}
+
+#[tauri::command]
+fn cartridge_read_text(app: tauri::AppHandle, key: String) -> Result<Option<String>, String> {
+    let file = text_file(&app, &key)?;
+    match fs::read_to_string(&file) {
+        Ok(s) => Ok(Some(s)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("读取失败：{e}")),
+    }
+}
+
+#[tauri::command]
+fn cartridge_write_text(app: tauri::AppHandle, key: String, data: String) -> Result<(), String> {
+    let file = text_file(&app, &key)?;
+    if let Some(parent) = file.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("创建目录失败：{e}"))?;
+    }
+    let tmp = file.with_extension("json.tmp");
+    fs::write(&tmp, data.as_bytes()).map_err(|e| format!("写入失败：{e}"))?;
+    fs::rename(&tmp, &file).map_err(|e| format!("保存失败：{e}"))?;
+    Ok(())
+}
+
+#[tauri::command]
+fn cartridge_delete_text(app: tauri::AppHandle, key: String) -> Result<(), String> {
+    let file = text_file(&app, &key)?;
+    match fs::remove_file(&file) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("删除失败：{e}")),
+    }
+}
+
 fn main() {
     tauri::Builder::default()
+        .invoke_handler(tauri::generate_handler![
+            cartridge_read_file,
+            cartridge_write_file,
+            cartridge_delete_file,
+            cartridge_list_files,
+            cartridge_delete_work,
+            cartridge_read_text,
+            cartridge_write_text,
+            cartridge_delete_text
+        ])
         .setup(|app| {
             if let Some(window) = app.get_webview_window("main") {
                 center_on_primary(&window);

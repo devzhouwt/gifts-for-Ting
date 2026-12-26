@@ -1,27 +1,16 @@
 /**
- * 我的背包：各作品获得的道具收集记录（保存在本机浏览器）+ 背包面板。
+ * 我的背包：各作品获得的道具收集记录（保存在每个作品各自的存档里）+ 背包面板。
  *
- * 记录键为 `workId:itemId`，按作品分开统计；同一件道具在不同作品里分别算一件。
- * 写入入口统一在 giftReward.ts 的 showGiftReward()：弹窗展示 = 已经获得。
- * 关闭阶段时自动补发的礼盒不弹奖励窗，因此不会进背包。
+ * - 作品与道具目录不再是静态表，而是由已安装卡带的 manifest 自动汇总（catalog）；
+ *   装上新作品后，它的道具自动出现在背包对应作品分组下。
+ * - 记录按作品分开，存在该作品自己的存档（save 键 __gifts）中；
+ *   写入入口统一在 giftReward.ts 的 showGiftReward()：弹窗展示 = 已经获得。
  */
 
-import artZhouUrl from '../assets/art-words/zhou.webp?url';
+import { getCatalogWorks, type CatalogProp, type CatalogWork } from '../cartridge/catalog';
+import { saveGet, saveSet } from '../cartridge/saves';
 import { goGallery } from './router';
 import { closeItemZoom, isItemZoomOpen, openItemZoom } from './itemZoom';
-import { BGM_UNLOCK_ITEM } from './bgmAudio';
-import artTingUrl from '../assets/art-words/ting.webp?url';
-import artYiUrl from '../assets/art-words/yi.webp?url';
-import artWenUrl from '../assets/art-words/wen.webp?url';
-import artTaoUrl from '../assets/art-words/tao.webp?url';
-import artYanUrl from '../assets/art-words/yan.webp?url';
-import badgeShengUrl from '../assets/badges/sheng.webp?url';
-import badgeDanUrl from '../assets/badges/dan.webp?url';
-import badgeKuaiUrl from '../assets/badges/kuai.webp?url';
-import badgeLeUrl from '../assets/badges/le.webp?url';
-import pendantYanYiTingUrl from '../assets/rewards/pendant-yan-yi-ting.webp?url';
-import pendantZhouWenTaoUrl from '../assets/rewards/pendant-zhou-wen-tao.webp?url';
-import recordChristmasUrl from '../assets/rewards/christmas-record.webp?url';
 
 export type PropRarity = 'common' | 'rare';
 
@@ -31,10 +20,9 @@ export interface PropDef {
   tag: string;
   rarity: PropRarity;
   desc: string;
-  /** 稀有道具的获得方式（卡片名称下方展示，如「集齐艺术字 周、文、涛 兑换」） */
   obtain?: string;
-  /** 无图道具（例如小游戏「神秘礼盒」）用代码画的礼盒图标展示 */
   image?: string;
+  mood?: string;
 }
 
 export interface WorkProps {
@@ -44,137 +32,85 @@ export interface WorkProps {
   props: PropDef[];
 }
 
-const ART_PROPS: PropDef[] = [
-  { id: 'art-zhou', name: '周', tag: '冰雪艺术字', rarity: 'common', desc: '冰雪艺术字 · 周', image: artZhouUrl },
-  { id: 'art-ting', name: '婷', tag: '圣诞艺术字', rarity: 'common', desc: '圣诞艺术字 · 婷', image: artTingUrl },
-  { id: 'art-yi', name: '怡', tag: '冰雪艺术字', rarity: 'common', desc: '冰雪艺术字 · 怡', image: artYiUrl },
-  { id: 'art-wen', name: '文', tag: '圣诞艺术字', rarity: 'common', desc: '圣诞艺术字 · 文', image: artWenUrl },
-  { id: 'art-tao', name: '涛', tag: '圣诞艺术字', rarity: 'common', desc: '圣诞艺术字 · 涛', image: artTaoUrl },
-  { id: 'art-yan', name: '闫', tag: '圣诞艺术字', rarity: 'common', desc: '圣诞艺术字 · 闫', image: artYanUrl },
-];
+const GiftsKey = '__gifts';
 
-/** 普通道具 · 圣诞徽章（道具库/艺术字）：四枚一套「圣诞快乐」 */
-const BADGE_PROPS: PropDef[] = [
-  { id: 'badge-sheng', name: '圣', tag: '圣诞徽章', rarity: 'common', desc: '圣诞徽章 · 圣', image: badgeShengUrl },
-  { id: 'badge-dan', name: '诞', tag: '圣诞徽章', rarity: 'common', desc: '圣诞徽章 · 诞', image: badgeDanUrl },
-  { id: 'badge-kuai', name: '快', tag: '圣诞徽章', rarity: 'common', desc: '圣诞徽章 · 快', image: badgeKuaiUrl },
-  { id: 'badge-le', name: '乐', tag: '圣诞徽章', rarity: 'common', desc: '圣诞徽章 · 乐', image: badgeLeUrl },
-];
+type Gifts = Record<string, { firstAt: number }>;
 
-/** 稀有道具 · 兑换商店：两枚 Q 版挂件 + 圣诞唱片，只在圣诞树 13 的兑换商店获得 */
-const RARE_REWARD_PROPS: PropDef[] = [
-  {
-    id: 'pendant-yan-yi-ting',
-    name: '闫怡婷Q版挂件',
-    tag: '稀有挂件',
-    rarity: 'rare',
-    desc: '稀有挂件 · 集齐艺术字 闫、怡、婷 后在圣诞兑换商店兑换',
-    obtain: '集齐艺术字 闫、怡、婷 兑换',
-    image: pendantYanYiTingUrl,
-  },
-  {
-    id: 'pendant-zhou-wen-tao',
-    name: '周文涛Q版挂件',
-    tag: '稀有挂件',
-    rarity: 'rare',
-    desc: '稀有挂件 · 集齐艺术字 周、文、涛 后在圣诞兑换商店兑换',
-    obtain: '集齐艺术字 周、文、涛 兑换',
-    image: pendantZhouWenTaoUrl,
-  },
-  {
-    id: 'record-christmas',
-    name: '圣诞唱片',
-    tag: '稀有唱片',
-    rarity: 'rare',
-    desc: '某位神秘靓仔的吉他作品，百听不厌。',
-    obtain: '集齐徽章 圣、诞、快、乐 兑换',
-    image: recordChristmasUrl,
-  },
-];
-
-/** 作品目录：圣诞树 06–12 已删除，只保留圣诞树 13；稀有档为兑换商店三件道具 */
-export const BACKPACK_WORKS: WorkProps[] = [
-  { id: 'tree13', title: '2026圣诞快乐呀', subtitle: '暗夜荧光 · 灯串与飘雪', props: [...ART_PROPS, ...BADGE_PROPS, ...RARE_REWARD_PROPS] },
-];
-
-const STORAGE_KEY = 'gifts-for-Ting:backpack';
-/** v1 曾带 count 计数；v2 起只记录是否获得（firstAt），道具不可重复获得 */
-const STORAGE_VERSION = 2;
-
-interface PropRecord {
-  firstAt: number;
-}
-
-type Store = Record<string, PropRecord>;
-
-function loadStore(): Store {
-  try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw) as { v?: number; items?: unknown };
-    if (!parsed || (parsed.v !== 1 && parsed.v !== STORAGE_VERSION) || !parsed.items || typeof parsed.items !== 'object') return {};
-    const out: Store = {};
-    for (const [key, val] of Object.entries(parsed.items as Record<string, unknown>)) {
-      const r = val as { count?: unknown; firstAt?: unknown } | null;
-      if (!r || typeof r !== 'object') continue;
-      // 旧版 count >= 1 的记录保留为「已获得」；新版缺失记录直接跳过
-      const had = typeof r.count === 'number' ? r.count >= 1 : typeof r.firstAt === 'number';
-      if (!had) continue;
-      out[key] = { firstAt: typeof r.firstAt === 'number' && Number.isFinite(r.firstAt) ? r.firstAt : 0 };
-    }
-    return out;
-  } catch {
-    return {};
-  }
-}
-
-function saveStore(store: Store): void {
-  try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ v: STORAGE_VERSION, items: store }));
-  } catch {
-    /* 隐私模式等场景写不进去就算了，本次会话内仍可正常查看 */
-  }
-}
-
-let records: Store = loadStore();
 let activeWorkId: string | null = null;
 const listeners = new Set<() => void>();
+const giftCache = new Map<string, Gifts>();
+
+function notify(): void {
+  for (const cb of listeners) cb();
+}
+
+/** 作品目录刷新（安装/卸载/更新卡带）后通知所有背包订阅方重新统计进度 */
+export function notifyBackpackChange(): void {
+  notify();
+}
+
+function loadGifts(workId: string): Gifts {
+  const hit = giftCache.get(workId);
+  if (hit) return hit;
+  let gifts: Gifts = {};
+  try {
+    const raw = saveGet(workId, GiftsKey);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Record<string, unknown>;
+      if (parsed && typeof parsed === 'object') {
+        for (const [id, v] of Object.entries(parsed)) {
+          const rec = v as { firstAt?: unknown } | null;
+          if (!rec || typeof rec !== 'object') continue;
+          gifts[id] = {
+            firstAt:
+              typeof rec.firstAt === 'number' && Number.isFinite(rec.firstAt) ? rec.firstAt : 0,
+          };
+        }
+      }
+    }
+  } catch {
+    gifts = {};
+  }
+  giftCache.set(workId, gifts);
+  return gifts;
+}
+
+function persistGifts(workId: string, gifts: Gifts): void {
+  giftCache.set(workId, gifts);
+  saveSet(workId, GiftsKey, JSON.stringify(gifts));
+}
 
 export function setActiveWork(id: string | null): void {
   activeWorkId = id;
 }
 
-function findWork(workId: string): WorkProps | undefined {
-  return BACKPACK_WORKS.find((w) => w.id === workId);
-}
-
-function recordKey(workId: string, itemId: string): string {
-  return `${workId}:${itemId}`;
+export function getActiveWork(): string | null {
+  return activeWorkId;
 }
 
 export type RecordGiftResult = 'added' | 'duplicate' | 'ignored';
 
 /**
- * 记录一件道具的获得。workId 缺省取当前打开的作品；目录里没有的组合直接忽略。
+ * 记录一件道具的获得。workId 缺省取当前打开的作品；作品未安装或没有该道具时忽略。
  * 每件道具每个作品只能获得一次：已有记录时返回 duplicate，不重复写入。
  */
 export function recordGift(itemId: string, workId: string | null = activeWorkId): RecordGiftResult {
   if (!workId) return 'ignored';
-  const work = findWork(workId);
+  const work = getCatalogWorks().find((w) => w.id === workId);
   if (!work || !work.props.some((p) => p.id === itemId)) return 'ignored';
-  const key = recordKey(workId, itemId);
-  if (records[key]) return 'duplicate';
-  records = { ...records, [key]: { firstAt: Date.now() } };
-  saveStore(records);
-  for (const cb of listeners) cb();
+  const gifts = { ...loadGifts(workId) };
+  if (gifts[itemId]) return 'duplicate';
+  gifts[itemId] = { firstAt: Date.now() };
+  persistGifts(workId, gifts);
+  notify();
   return 'added';
 }
 
-/** 调参面板「清除已获得道具」：清空本机全部获得记录并通知订阅方（画廊进度角标等）刷新 */
-export function clearAllGifts(): void {
-  records = {};
-  saveStore(records);
-  for (const cb of listeners) cb();
+/** 清除某作品（缺省当前打开作品）的全部已获得道具记录 */
+export function clearAllGifts(workId: string | null = activeWorkId): void {
+  if (!workId) return;
+  persistGifts(workId, {});
+  notify();
 }
 
 export function subscribeBackpack(cb: () => void): () => void {
@@ -182,22 +118,43 @@ export function subscribeBackpack(cb: () => void): () => void {
   return () => listeners.delete(cb);
 }
 
+function propToDef(p: CatalogProp): PropDef {
+  return {
+    id: p.id,
+    name: p.name,
+    tag: p.tag,
+    rarity: p.rarity,
+    desc: p.desc,
+    obtain: p.obtain,
+    image: p.image,
+    mood: p.mood,
+  };
+}
+
+function catalogWorkToProps(w: CatalogWork): WorkProps {
+  return { id: w.id, title: w.title, subtitle: w.subtitle, props: w.props.map(propToDef) };
+}
+
+/** 当前已安装作品（含 manifest 声明的道具）→ 背包分组列表 */
+export function listBackpackWorks(): WorkProps[] {
+  return getCatalogWorks().map(catalogWorkToProps);
+}
+
 export function findProp(itemId: string): PropDef | undefined {
-  for (const work of BACKPACK_WORKS) {
-    const hit = work.props.find((p) => p.id === itemId);
-    if (hit) return hit;
+  for (const w of getCatalogWorks()) {
+    const p = w.props.find((x) => x.id === itemId);
+    if (p) return propToDef(p);
   }
   return undefined;
 }
 
 export function hasGift(workId: string, itemId: string): boolean {
-  return Boolean(records[recordKey(workId, itemId)]);
+  return Boolean(loadGifts(workId)[itemId]);
 }
 
-/** 任意作品里是否获得过该道具：用于跨作品继承的判定（兼容历史上其它作品/旧记录里已获得的道具） */
+/** 任意作品里是否获得过该道具（跨作品判定用） */
 export function hasGiftInAnyWork(itemId: string): boolean {
-  const suffix = `:${itemId}`;
-  return Object.keys(records).some((key) => key.endsWith(suffix));
+  return getCatalogWorks().some((w) => Boolean(loadGifts(w.id)[itemId]));
 }
 
 export interface Progress {
@@ -206,20 +163,29 @@ export interface Progress {
 }
 
 export function workProgress(work: WorkProps): Progress {
+  const gifts = loadGifts(work.id);
   let owned = 0;
-  for (const p of work.props) if (hasGift(work.id, p.id)) owned++;
+  for (const p of work.props) if (gifts[p.id]) owned++;
   return { owned, total: work.props.length };
 }
 
 export function totalProgress(): Progress {
   let owned = 0;
   let total = 0;
-  for (const w of BACKPACK_WORKS) {
+  for (const w of listBackpackWorks()) {
     const p = workProgress(w);
     owned += p.owned;
     total += p.total;
   }
   return { owned, total };
+}
+
+/** 作品 BGM 的试听控制器：该作品有 bgm 配置时提供（供道具放大灯箱使用） */
+function audioForProp(workId: string, propId: string) {
+  const work = getCatalogWorks().find((w) => w.id === workId);
+  if (!work?.audio) return undefined;
+  if (work.audio.unlockProp && work.audio.unlockProp !== propId) return undefined;
+  return work.audio;
 }
 
 // ---------------- 面板 ----------------
@@ -253,7 +219,8 @@ function giftGlyph(owned: boolean): SVGSVGElement {
 
 function itemCard(workId: string, prop: PropDef): HTMLLIElement {
   const owned = hasGift(workId, prop.id);
-  const playsAudio = prop.id === BGM_UNLOCK_ITEM;
+  const audio = owned ? audioForProp(workId, prop.id) : undefined;
+  const playsAudio = Boolean(audio);
 
   const li = document.createElement('li');
   const card = document.createElement('div');
@@ -276,7 +243,7 @@ function itemCard(workId: string, prop: PropDef): HTMLLIElement {
         tag: prop.tag,
         desc: prop.desc,
         fallback: prop.image ? undefined : 'gift',
-        audio: playsAudio,
+        audio,
       });
     card.addEventListener('click', openZoom);
     card.addEventListener('keydown', (e) => {
@@ -358,7 +325,7 @@ function categoryBlock(label: string, rarity: PropRarity, work: WorkProps): HTML
   if (props.length === 0) {
     const empty = document.createElement('li');
     empty.className = 'bp-empty-slot';
-    empty.textContent = '稀有道具 · 待揭晓';
+    empty.textContent = rarity === 'rare' ? '稀有道具 · 待揭晓' : '暂无普通道具';
     grid.appendChild(empty);
   } else {
     for (const p of props) grid.appendChild(itemCard(work.id, p));
@@ -431,12 +398,19 @@ export function openBackpack(): void {
   body.className = 'bp-body';
   const works = document.createElement('div');
   works.className = 'bp-works';
-  for (const work of BACKPACK_WORKS) works.appendChild(workSection(work));
+  const list = listBackpackWorks();
+  if (list.length === 0) {
+    const empty = document.createElement('p');
+    empty.className = 'bp-foot';
+    empty.textContent = '还没有安装任何作品，去「作品商店」装载一部吧。';
+    works.appendChild(empty);
+  }
+  for (const work of list) works.appendChild(workSection(work));
   body.appendChild(works);
 
   const foot = document.createElement('p');
   foot.className = 'bp-foot';
-  foot.textContent = '道具记录保存在本机浏览器 · 收下奖励后自动收入背包';
+  foot.textContent = '每个作品的道具与存档独立保存在本机 · 收下奖励后自动收入背包';
 
   page.append(head, body, foot);
   overlay.appendChild(page);

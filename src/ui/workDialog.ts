@@ -1,18 +1,30 @@
 /**
- * 圣诞老人停稳后的对话气泡：三句台词逐句点击推进，第三句给三个主题选项。
- * 气泡为 DOM 浮层，由场景每帧把圣诞老人的屏幕坐标喂给 setAnchor 跟随定位；
- * 全屏透明挡板拦截指针事件，对话期间不带动树旋转/视差。
+ * 通用作品对话气泡与告别气泡（宿主公共 UI 组件）：
+ * - showDialog：多句台词逐句点击推进，最后可给出若干选项（如主题选择），由调用方提供台词/选项/讲者名；
+ *   气泡为 DOM 浮层，由场景每帧把锚点屏幕坐标喂给 setAnchor 跟随定位；
+ *   全屏透明挡板拦截指针事件，对话期间不带动场景旋转/视差。
+ * - showBubble：非阻塞单句气泡，锚点与显隐由场景逐帧驱动（不拦截指针）。
  */
 
-export type SantaDialogChoice = 'purple' | 'pink' | 'keep';
+export interface DialogChoiceItem {
+  id: string;
+  label: string;
+  /** 选项前小圆点颜色 */
+  dot?: string;
+}
 
-export interface SantaDialogOptions {
-  onChoose?: (choice: SantaDialogChoice) => void;
+export interface DialogOptions {
+  /** 讲者名（显示在台词上方），默认「对话」 */
+  speaker?: string;
+  /** 逐句推进的台词；最后一句后展示 choices */
+  lines: string[];
+  choices?: DialogChoiceItem[];
+  onChoose?: (choiceId: string) => void;
   /** 尾巴在气泡内的横向位置（0~1，默认 0.5 居中）：调小则气泡整体偏到锚点右侧 */
   tailFrac?: number;
 }
 
-export interface SantaDialogHandle {
+export interface DialogHandle {
   readonly open: boolean;
   readonly step: number;
   setAnchor: (x: number, y: number) => void;
@@ -22,15 +34,24 @@ export interface SantaDialogHandle {
   dispose: () => void;
 }
 
-export interface SantaFarewellHandle {
+export interface BubbleHandle {
   readonly open: boolean;
   /** 更新气泡屏幕锚点与不透明度（0~1，<=0 视为隐藏）；由场景逐帧驱动 */
   update: (x: number, y: number, alpha: number) => void;
   close: () => void;
 }
 
-/** 非阻塞告别气泡：与对话同样的外观，但不带挡板、不需点击、不拦截指针，锚点与显隐由场景逐帧驱动 */
-export function showSantaFarewell(text: string): SantaFarewellHandle {
+function bubbleCss(): string {
+  return (
+    'background:linear-gradient(165deg,rgba(12,26,20,.97),rgba(5,11,8,.98));' +
+    'border:1px solid rgba(255,217,138,.42);color:#e6f5ec;' +
+    'box-shadow:0 18px 48px rgba(0,0,0,.58),inset 0 0 0 1px rgba(95,227,161,.05);' +
+    'font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;user-select:none;-webkit-user-select:none;'
+  );
+}
+
+/** 非阻塞气泡：同样的外观，但不带挡板、不需点击、不拦截指针 */
+export function showBubble(text: string, opts: { speaker?: string } = {}): BubbleHandle {
   const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
   const bubble = document.createElement('div');
   bubble.setAttribute('role', 'status');
@@ -38,10 +59,7 @@ export function showSantaFarewell(text: string): SantaFarewellHandle {
   bubble.style.cssText =
     'position:fixed;left:0;top:0;z-index:80;width:432px;max-width:calc(100vw - 24px);box-sizing:border-box;' +
     'padding:16px 24px 16px;border-radius:20px;text-align:left;pointer-events:none;opacity:0;visibility:hidden;' +
-    'background:linear-gradient(165deg,rgba(12,26,20,.97),rgba(5,11,8,.98));' +
-    'border:1px solid rgba(255,217,138,.42);color:#e6f5ec;' +
-    'box-shadow:0 18px 48px rgba(0,0,0,.58),inset 0 0 0 1px rgba(95,227,161,.05);' +
-    'font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;user-select:none;-webkit-user-select:none;';
+    bubbleCss();
 
   const tail = document.createElement('div');
   tail.style.cssText =
@@ -50,7 +68,7 @@ export function showSantaFarewell(text: string): SantaFarewellHandle {
     'transform:rotate(45deg);';
 
   const eyebrow = document.createElement('div');
-  eyebrow.textContent = '圣诞老人';
+  eyebrow.textContent = opts.speaker ?? '对话';
   eyebrow.style.cssText = 'margin-bottom:6px;color:#ffd98a;font-size:14px;letter-spacing:.18em;';
 
   const textEl = document.createElement('div');
@@ -75,7 +93,7 @@ export function showSantaFarewell(text: string): SantaFarewellHandle {
     bubble.style.top = top + 'px';
     tail.style.left = Math.min(Math.max(anchorX - left - 9, 22), bw - 40) + 'px';
   };
-  const handle: SantaFarewellHandle = {
+  const handle: BubbleHandle = {
     get open() {
       return !closed;
     },
@@ -113,45 +131,31 @@ export function showSantaFarewell(text: string): SantaFarewellHandle {
   return handle;
 }
 
-const LINES = [
-  '哎呀呀！今天可忙坏我了！感谢你帮我清理圣诞树上的积雪。',
-  '这颗圣诞树可是我花费很多心血制作的，但是总感觉·······',
-  '你觉不觉得这棵树颜色有点太平淡了，我们来点花样如何？',
-];
+let activeHandle: DialogHandle | null = null;
 
-const CHOICES: Array<{ id: SantaDialogChoice; label: string; dot: string }> = [
-  { id: 'purple', label: '将圣诞树颜色变成紫色', dot: '#b078ff' },
-  { id: 'pink', label: '将雪花变成粉色', dot: '#ff8fc4' },
-  { id: 'keep', label: '我觉得现在这样就挺好的', dot: '#8fb8a4' },
-];
-
-let activeHandle: SantaDialogHandle | null = null;
-
-export function showSantaDialog(opts: SantaDialogOptions = {}): SantaDialogHandle {
+export function showDialog(opts: DialogOptions): DialogHandle {
   activeHandle?.close();
   const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const lines = opts.lines.length > 0 ? opts.lines : [''];
+  const choices = opts.choices ?? [];
+  const lastStep = lines.length - 1;
 
   const blocker = document.createElement('div');
   blocker.style.cssText = 'position:fixed;inset:0;z-index:78;background:transparent;';
-  blocker.addEventListener('pointerdown', (e) => e.stopPropagation());
-  blocker.addEventListener('pointermove', (e) => e.stopPropagation());
-  blocker.addEventListener('pointerup', (e) => e.stopPropagation());
-  blocker.addEventListener('pointercancel', (e) => e.stopPropagation());
+  const block = (e: Event) => e.stopPropagation();
+  for (const ev of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel']) {
+    blocker.addEventListener(ev, block);
+  }
 
   const bubble = document.createElement('div');
   bubble.setAttribute('role', 'dialog');
   bubble.setAttribute('aria-live', 'polite');
   bubble.style.cssText =
     'position:fixed;left:0;top:0;z-index:80;width:326px;max-width:calc(100vw - 24px);box-sizing:border-box;' +
-    'padding:12px 16px 12px;border-radius:16px;text-align:left;' +
-    'background:linear-gradient(165deg,rgba(12,26,20,.97),rgba(5,11,8,.98));' +
-    'border:1px solid rgba(255,217,138,.42);color:#e6f5ec;' +
-    'box-shadow:0 18px 48px rgba(0,0,0,.58),inset 0 0 0 1px rgba(95,227,161,.05);' +
-    'font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;user-select:none;-webkit-user-select:none;';
-  bubble.addEventListener('pointerdown', (e) => e.stopPropagation());
-  bubble.addEventListener('pointermove', (e) => e.stopPropagation());
-  bubble.addEventListener('pointerup', (e) => e.stopPropagation());
-  bubble.addEventListener('pointercancel', (e) => e.stopPropagation());
+    'padding:12px 16px 12px;border-radius:16px;text-align:left;' + bubbleCss();
+  for (const ev of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel']) {
+    bubble.addEventListener(ev, block);
+  }
 
   const tail = document.createElement('div');
   tail.style.cssText =
@@ -160,7 +164,7 @@ export function showSantaDialog(opts: SantaDialogOptions = {}): SantaDialogHandl
     'transform:rotate(45deg);';
 
   const eyebrow = document.createElement('div');
-  eyebrow.textContent = '圣诞老人';
+  eyebrow.textContent = opts.speaker ?? '对话';
   eyebrow.style.cssText = 'margin-bottom:5px;color:#ffd98a;font-size:11.5px;letter-spacing:.18em;';
 
   const textEl = document.createElement('div');
@@ -195,21 +199,22 @@ export function showSantaDialog(opts: SantaDialogOptions = {}): SantaDialogHandl
   };
 
   const renderStep = () => {
-    textEl.textContent = LINES[step];
+    textEl.textContent = lines[Math.min(step, lines.length - 1)];
     actions.replaceChildren();
-    bubble.style.cursor = step < 2 ? 'pointer' : 'default';
-    if (step < 2) {
+    const isLast = step >= lines.length - 1;
+    bubble.style.cursor = !isLast ? 'pointer' : 'default';
+    if (!isLast) {
       const hint = document.createElement('div');
       hint.textContent = '点击继续 ▸';
       hint.style.cssText = 'text-align:right;color:#9fd8bd;font-size:11.5px;letter-spacing:.08em;';
       actions.appendChild(hint);
     } else {
-      for (const ch of CHOICES) {
+      for (const ch of choices) {
         const btn = document.createElement('button');
         btn.type = 'button';
         const dot = document.createElement('span');
         dot.style.cssText =
-          `display:inline-block;width:8px;height:8px;margin-right:8px;border-radius:50%;background:${ch.dot};vertical-align:1px;`;
+          `display:inline-block;width:8px;height:8px;margin-right:8px;border-radius:50%;background:${ch.dot ?? '#8fb8a4'};vertical-align:1px;`;
         const label = document.createElement('span');
         label.textContent = ch.label;
         btn.append(dot, label);
@@ -245,7 +250,7 @@ export function showSantaDialog(opts: SantaDialogOptions = {}): SantaDialogHandl
       lineClick();
       return;
     }
-    if (step >= 2) return;
+    if (step >= lastStep) return;
     step++;
     renderStep();
     if (!reduced) {
@@ -284,7 +289,7 @@ export function showSantaDialog(opts: SantaDialogOptions = {}): SantaDialogHandl
     measure();
     place();
   };
-  const handle: SantaDialogHandle = {
+  const handle: DialogHandle = {
     get open() {
       return !closed;
     },

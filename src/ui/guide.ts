@@ -5,7 +5,7 @@
  *   通关保护礼盒小游戏后，每次进入前先在当前页面（画廊）上弹窗让玩家自由选择是否开启：
  *   选择「开启引导 / 暂不开启」（Esc 视为暂不开启）之后才真正进入场景；
  *   选择之前不会创建场景，期间路由变化会撤销弹窗。
- * - 场景实例创建时用 takeGuideEntryChoice() 取走刚才的选择，决定是否启用引导。
+ * - 场景实例创建前由宿主把进入选择写入该作品运行时，作品用 SDK 的 takeGuideEntryChoice() 取走。
  * - 开启后，场景在特定时机调用 show(key, content)，在左上角（详情页顶栏下方）展示引导卡片。
  * - 同一时刻只展示一条；条件结束时由场景调用 hide() 收起，用户也可点 × 手动关闭。
  * - 手动关闭后，同一 key 在当前条件持续期间不再弹出；切换到其它 key 或条件结束后会重新出现。
@@ -30,21 +30,12 @@ export interface EntryPromptHandle {
   cancel(): void;
 }
 
-/** 进入场景前弹窗里做出的选择，等场景实例创建时取走 */
-let queuedEntryChoice: boolean | null = null;
-
-/** 不弹询问直接指定本次入场后的引导状态（未通关保护礼盒小游戏时默认开启） */
-export function setGuideEntryChoice(enabled: boolean): void {
-  queuedEntryChoice = enabled;
-}
-
 /**
  * 进入场景前先弹窗询问是否开启引导（盖在当前页面之上，不进入场景）。
- * 用户选完后暂存选择并调用 onChosen，由调用方在回调里真正进入场景；
+ * 用户选完后通过 onChosen(enabled) 告知选择结果，由调用方记录并真正进入场景；
  * 选「暂不开启」或按 Esc 视为关闭引导。
  */
-export function askGuideBeforeScene(onChosen: () => void): EntryPromptHandle {
-  queuedEntryChoice = null;
+export function askGuideBeforeScene(onChosen: (enabled: boolean) => void): EntryPromptHandle {
 
   let closed = false;
   let promptEl: HTMLElement | null = null;
@@ -116,8 +107,7 @@ export function askGuideBeforeScene(onChosen: () => void): EntryPromptHandle {
   const finish = (enabled: boolean) => {
     if (closed) return;
     cleanup();
-    queuedEntryChoice = enabled;
-    onChosen();
+    onChosen(enabled);
   };
   yes.addEventListener('click', () => finish(true));
   no.addEventListener('click', () => finish(false));
@@ -137,13 +127,6 @@ export function askGuideBeforeScene(onChosen: () => void): EntryPromptHandle {
   yes.focus();
 
   return { cancel: cleanup };
-}
-
-/** 场景实例创建时取走进入前的引导选择；没有选择记录时返回 null */
-export function takeGuideEntryChoice(): boolean | null {
-  const choice = queuedEntryChoice;
-  queuedEntryChoice = null;
-  return choice;
 }
 
 /** 切换引导时旧卡片滑出屏幕动画的时长（毫秒）；等旧卡片滑走后新卡片再从左侧滑入 */
